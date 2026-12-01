@@ -82,9 +82,12 @@
 
 ## 部署（待做）
 
-- 服务器上需要 Node 26（Debian 11 上能否直接运行官方二进制还没验证）。`deploy/unwrap.service` 是 systemd 服务的写法。
-- Node 只监听本机 8787 端口，前面还需要一层把 `unwrap.amoroneself.com` 的 HTTPS 流量转进来：Caddy 反向代理，或者 Cloudflare Tunnel。还没定。
-- 上线后要设 `ADMIN_NAMES`、`TRUST_PROXY=1`，并安排每天运行 `npm run backup`，再把备份和 `secret.key` 传到服务器之外。
+- 方案：Node 26 用官方压缩包解压到 `/opt/node`，不动系统自带的软件；代码在 `/opt/unwrap`，数据在 `/var/lib/unwrap`，以系统用户 `unwrap` 运行（`deploy/unwrap.service`）。前面用 Caddy 转发（`deploy/Caddyfile`），域名走 Cloudflare 代理。
+- `deploy/deploy.sh root@服务器地址`：本机构建后把 `dist/` 和后端代码传上去并重启。服务器上不需要 `npm install`。
+- 管理员账号名定为 `zhangzengzeng`，写在服务器的 `/etc/unwrap.env` 里（`ADMIN_NAMES=zhangzengzeng`）。谁先注册这个名字谁就是管理员，上线后要第一时间注册。
+- 这些文件都还没有在服务器上跑过：第一次连接时发现服务器的 SSH 指纹和用户电脑上记录的不一致，在用户确认之前没有继续。Debian 11 能否直接运行 Node 26 的官方二进制也还没验证。
+- 上线后还要：在 Cloudflare 加 `unwrap` 的 A 记录并开代理；每天运行 `npm run backup`，并把备份和 `secret.key` 传到服务器之外。
+- 不要把服务器地址和口令写进仓库。
 
 ## 分期
 

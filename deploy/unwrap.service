@@ -1,6 +1,6 @@
 # systemd 服务：放到 /etc/systemd/system/unwrap.service
-# 假设代码在 /opt/unwrap（已执行过 npm ci 和 npm run build），数据放在 /var/lib/unwrap，
-# 并且有一个专门的系统用户 unwrap 拥有这两个目录。
+# 假设 Node 26 解压在 /opt/node，代码在 /opt/unwrap（用 deploy/deploy.sh 传上去），
+# 数据放在 /var/lib/unwrap，归专门的系统用户 unwrap 所有。
 [Unit]
 Description=Unwrap 拆封日
 After=network.target
@@ -14,9 +14,9 @@ Environment=PORT=8787
 Environment=DATA_DIR=/var/lib/unwrap
 # 前面有 Cloudflare 或反向代理时才设为 1，否则访客可以伪造自己的 IP
 Environment=TRUST_PROXY=1
-# 有管理权限的账号名，逗号分隔。先用这个名字注册，再登录就能看到“管理”
-Environment=ADMIN_NAMES=
-ExecStart=/usr/bin/node server/index.ts
+# 因机器而异的配置放在 /etc/unwrap.env，例如：ADMIN_NAMES=账号名（有管理权限的账号，逗号分隔）
+EnvironmentFile=-/etc/unwrap.env
+ExecStart=/opt/node/bin/node server/index.ts
 Restart=always
 RestartSec=3
 

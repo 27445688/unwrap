@@ -1,0 +1,17 @@
+# 放到服务器的 /etc/caddy/Caddyfile。Caddy 把外面进来的请求转给本机的 Node（8787）。
+# 域名走 Cloudflare 代理：80 端口给 Cloudflare 的“灵活”模式用，
+# 443 端口用自签证书，给“完全”模式用（“完全（严格）”模式需要换成正式证书）。
+{
+	auto_https disable_redirects
+}
+
+http://unwrap.amoroneself.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8787
+}
+
+https://unwrap.amoroneself.com {
+	tls internal
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8787
+}
