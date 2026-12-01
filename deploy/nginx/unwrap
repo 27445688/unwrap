@@ -1,0 +1,45 @@
+# Unwrap 拆封日（unwrap.amoroneself.com）
+# 只匹配这一个域名；其他域名和直接用 IP 访问的请求仍由 default 站点处理，sing-box 等不受影响。
+# 只接受 Cloudflare 回源的请求，这样后端信任的 CF-Connecting-IP 没法被直连源站的人伪造。
+# 证书、Cloudflare 地址表、转发设置在 /etc/nginx/unwrap/ 下。
+# 撤掉这个站点：rm /etc/nginx/sites-enabled/unwrap && systemctl reload nginx
+
+server {
+	listen 80;
+	listen [::]:80;
+	server_name unwrap.amoroneself.com;
+	include /etc/nginx/unwrap/cloudflare-allow.conf;
+
+	# 访客用 http 打开时跳到 https。按 Cloudflare 的 CF-Visitor 判断，
+	# 所以即使以后把 Cloudflare 改成“灵活”模式也不会来回跳。
+	if ($http_cf_visitor ~ '"scheme":"http"') {
+		return 301 https://$host$request_uri;
+	}
+
+	location / {
+		include /etc/nginx/unwrap/proxy.conf;
+	}
+}
+
+server {
+	listen 443 ssl http2;
+	listen [::]:443 ssl http2;
+	server_name unwrap.amoroneself.com;
+	ssl_certificate /etc/nginx/unwrap/origin.crt;
+	ssl_certificate_key /etc/nginx/unwrap/origin.key;
+	include /etc/nginx/unwrap/cloudflare-allow.conf;
+
+	location / {
+		include /etc/nginx/unwrap/proxy.conf;
+	}
+}
+
+# 443 端口上别的域名一律断开，不把 unwrap 的页面当成默认站点给出去
+server {
+	listen 443 ssl http2 default_server;
+	listen [::]:443 ssl http2 default_server;
+	server_name _;
+	ssl_certificate /etc/nginx/unwrap/origin.crt;
+	ssl_certificate_key /etc/nginx/unwrap/origin.key;
+	return 444;
+}

@@ -27,5 +27,5 @@ dist-ssr
 output
 .playwright-cli
 
-# 数据库和密钥
-data
+# 数据库和密钥（只忽略根目录的 data/；src/data/ 是前端代码，要提交）
+/data/

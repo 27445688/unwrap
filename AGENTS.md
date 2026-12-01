@@ -1,13 +1,14 @@
 # Unwrap 拆封日
 
 节日时光胶囊。圣诞、元旦、春节三个倒计时；公开留言贴在节日留言墙上，私密留言封存到所选节日的零点才解锁，也可以封一个送给好友。
-上线地址计划为 `unwrap.amoroneself.com`（DNS 在 Cloudflare；服务器是洛杉矶的 Debian 11，2G 内存）。
+已上线：`https://unwrap.amoroneself.com`（2026-12-01；DNS 在 Cloudflare 并开了代理；服务器是洛杉矶的 Debian 11，2G 内存）。
 
 ## 当前状态
 
 - 前端：三个节日的三维场景、倒计时、留言墙、榜单、评论、点赞、写留言（给自己、给好友、公开）、封存动画、我的胶囊、登录注册、钥匙卡、举报、管理面板。
 - 后端：`server/`，已接通。账号、留言、点赞、评论、胶囊、举报、管理、频率限制、人机验证都已实现并有测试。
-- 还没做：部署上线；拆封动画和节日当天模式；拆开后一键公开到墙上；删除自己的留言。
+- 已部署到服务器，见“部署”。
+- 还没做：拆封动画和节日当天模式；拆开后一键公开到墙上；删除自己的留言。
 
 ## 命令
 
@@ -80,14 +81,25 @@
 - 字数上限 2 万字（`MAX_TEXT`），留言、胶囊、评论相同。
 - 送给好友的胶囊每人每天最多 20 个，并且要过内容检查，免得被拿来骚扰人。
 
-## 部署（待做）
+## 部署
 
-- 方案：Node 26 用官方压缩包解压到 `/opt/node`，不动系统自带的软件；代码在 `/opt/unwrap`，数据在 `/var/lib/unwrap`，以系统用户 `unwrap` 运行（`deploy/unwrap.service`）。前面用 Caddy 转发（`deploy/Caddyfile`），域名走 Cloudflare 代理。
-- `deploy/deploy.sh root@服务器地址`：本机构建后把 `dist/` 和后端代码传上去并重启。服务器上不需要 `npm install`。
-- 管理员账号名定为 `zhangzengzeng`，写在服务器的 `/etc/unwrap.env` 里（`ADMIN_NAMES=zhangzengzeng`）。谁先注册这个名字谁就是管理员，上线后要第一时间注册。
-- 这些文件都还没有在服务器上跑过：第一次连接时发现服务器的 SSH 指纹和用户电脑上记录的不一致，在用户确认之前没有继续。Debian 11 能否直接运行 Node 26 的官方二进制也还没验证。
-- 上线后还要：在 Cloudflare 加 `unwrap` 的 A 记录并开代理；每天运行 `npm run backup`，并把备份和 `secret.key` 传到服务器之外。
-- 不要把服务器地址和口令写进仓库。
+2026-12-01 上线。服务器上还跑着站长自己的其他服务（nginx 默认站点、sing-box、x-ui、xray、argo 隧道），用户明确要求不能影响它们：只加自己的文件，不改别人的配置，不升级系统软件。
+
+- 平时发布：在有 `src/data/` 的检出里运行下面两行。先把部署密钥（本机 `~/.ssh/unwrap_deploy_rsa`，已加进服务器 root 的 `authorized_keys`）交给 ssh-agent，再跑脚本。`COPYFILE_DISABLE=1` 让 macOS 的 tar 不夹带 `._` 文件；服务器解包时提示 `Ignoring unknown extended header keyword 'LIBARCHIVE.xattr...'` 是无害的。
+  - `ssh-add ~/.ssh/unwrap_deploy_rsa`
+  - `COPYFILE_DISABLE=1 deploy/deploy.sh root@服务器地址`
+- Node：官方 `linux-x64.tar.gz`（服务器没有 xz，不能用 `.tar.xz`），校验 SHASUMS256 后解压到 `/opt/node`，版本和本机一致（v26.13.1）。官方二进制需要 `libatomic1`，已用 apt 装上（只新增这一个包）；glibc 2.31 够用。`/opt/node/bin` 不在 PATH 里，服务器上的 `npm` 不能用，也用不到。
+- 运行：代码在 `/opt/unwrap`（归 root），数据在 `/var/lib/unwrap`（归系统用户 `unwrap`，700），以 `unwrap` 身份运行 `deploy/unwrap.service`，只监听 `127.0.0.1:8787`。`/etc/unwrap.env` 里只有 `ADMIN_NAMES=zhangzengzeng`。
+- 转发：没装 Caddy，因为服务器的 80 端口已经被 nginx 占着。用的是现有的 nginx，加了一个只匹配 `unwrap.amoroneself.com` 的站点（`deploy/nginx/unwrap` → `/etc/nginx/sites-available/unwrap`，`sites-enabled` 里有链接）。
+  - `/etc/nginx/unwrap/` 里还有：`proxy.conf`（即 `deploy/nginx/proxy.conf`）；自签证书 `origin.crt`/`origin.key`（10 年，`openssl req -x509` 生成）；`cloudflare-allow.conf`（从 `https://www.cloudflare.com/ips-v4` 和 `ips-v6` 拉的地址，每行 `allow 网段;`，最后一行 `deny all;`）。
+  - 只接受 Cloudflare 回源的请求，直连源站一律 403，所以后端信任的 `CF-Connecting-IP` 没法被伪造。Cloudflare 以后增加回源网段时要重新生成这份列表。
+  - Cloudflare 的 SSL 模式是“完全”（Full），自签证书可以用；如果改成“完全（严格）”，要换成 Cloudflare 源站证书。
+  - 访客用 http 打开时按 `CF-Visitor` 跳到 https，即使改成“灵活”模式也不会来回跳。443 上的其他域名直接断开。
+  - 改 nginx 前先备份 `/etc/nginx`（第一次的备份在服务器的 `/root/unwrap-install/`），改完 `nginx -t` 通过再 `systemctl reload nginx`，不要 restart。撤掉站点：删掉 `sites-enabled/unwrap` 后 reload。
+- 备份：`/etc/cron.d/unwrap-backup` 每天 04:17（服务器时区 Europe/London，即北京时间 12:17）以 `unwrap` 身份运行 `server/backup.ts`，存到 `/var/lib/unwrap/backups/`，保留 14 份。还没做：把备份和 `secret.key` 定期传到服务器之外。
+- 管理员账号名是 `zhangzengzeng`，谁先注册这个名字谁就是管理员，由用户自己注册。不要预先替用户建这个账号。
+- Cloudflare 开着 Web Analytics，会往页面里注入 `beacon.min.js`。它被本站的 CSP 拦下，控制台里有一条报错，不影响使用。
+- 不要把服务器地址、口令和私钥写进仓库。
 
 ## 分期
 
