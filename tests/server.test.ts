@@ -1,0 +1,313 @@
+import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { DatabaseSync } from 'node:sqlite'
+import { after, before, test } from 'node:test'
+import { createApp } from '../server/app.ts'
+import { cleanName, leadingZeroBits, nameKey } from '../server/auth.ts'
+import { MAX_TEXT, cleanText } from '../server/content.ts'
+import { openDb } from '../server/db.ts'
+import { seal, unseal } from '../server/secrets.ts'
+
+const at = (iso: string) => Date.parse(iso)
+
+// 一台用内存数据库的测试服务器，时间可以随意拨动
+let clock = at('2026-12-01T10:00:00+08:00')
+let db: DatabaseSync
+let server: Server
+let base = ''
+
+before(async () => {
+  db = openDb(':memory:')
+  server = createServer(
+    createApp({ db, secret: randomBytes(32), now: () => clock, admins: ['站长本人'], powBits: 4, trustProxy: true }),
+  )
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+
+after(() => server.close())
+
+let visitors = 0
+
+/** 一个带 Cookie 的“浏览器”，每个都来自不同的 IP */
+function browser() {
+  let cookie = ''
+  const ip = `10.0.${Math.floor(++visitors / 250)}.${visitors % 250}`
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await fetch(base + path, {
+      method,
+      headers: {
+        'X-Forwarded-For': ip,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...headers,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    })
+    const set = response.headers.get('set-cookie')
+    if (set) cookie = set.split(';')[0]
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return { status: response.status, data: (await response.json()) as any }
+  }
+  return {
+    get: (path: string) => call('GET', path),
+    post: (path: string, body: unknown = {}, headers?: Record<string, string>) => call('POST', path, body, headers),
+  }
+}
+
+async function solve(client: ReturnType<typeof browser>) {
+  const { data: challenge } = await client.get('/api/challenge')
+  for (let nonce = 0; ; nonce++) {
+    const hash = createHash('sha256').update(`${challenge.salt}:${nonce}`).digest()
+    if (leadingZeroBits(hash) >= challenge.bits) return { challenge, nonce: String(nonce) }
+  }
+}
+
+async function signUp(name: string, password = 'secret-123') {
+  const client = browser()
+  const { status, data } = await client.post('/api/register', { name, password, ...(await solve(client)) })
+  assert.equal(status, 200, JSON.stringify(data))
+  return { client, recoveryCode: data.recoveryCode as string }
+}
+
+test('注册、登录状态、退出、再登录', async () => {
+  const { client, recoveryCode } = await signUp('小鹿')
+  assert.match(recoveryCode, /^([A-Z2-9]{4}-){3}[A-Z2-9]{4}$/)
+  assert.deepEqual((await client.get('/api/me')).data.user, { name: '小鹿', admin: false })
+
+  await client.post('/api/logout')
+  assert.equal((await client.get('/api/me')).data.user, null)
+
+  assert.equal((await client.post('/api/login', { name: '小鹿', password: '不对的密码' })).status, 400)
+  assert.equal((await client.post('/api/login', { name: '小鹿', password: 'secret-123' })).status, 200)
+  assert.equal((await client.get('/api/me')).data.user.name, '小鹿')
+})
+
+test('账号名：看起来一样的算同一个，容易冒充站方的不能用', async () => {
+  await signUp('Tom')
+  for (const twin of ['tom', 'ＴＯＭ', 'T\u200bom', '  Tom  ']) {
+    const client = browser()
+    const { status } = await client.post('/api/register', { name: twin, password: 'secret-123', ...(await solve(client)) })
+    assert.equal(status, 409, `“${twin}”应当和 Tom 冲突`)
+  }
+  for (const name of ['管理员', 'Admin', '官方客服', '', 'x'.repeat(21)]) {
+    const client = browser()
+    const { status } = await client.post('/api/register', { name, password: 'secret-123', ...(await solve(client)) })
+    assert.equal(status, 400, `“${name}”不应当能注册`)
+  }
+  assert.equal(cleanName('　全角　空格　'), '全角 空格')
+  assert.equal(nameKey(cleanName('ＡbＣ')!), 'abc')
+})
+
+test('注册要先通过人机验证，同一道题不能用两次，密码至少 6 位', async () => {
+  const client = browser()
+  assert.equal((await client.post('/api/register', { name: '机器人', password: 'secret-123' })).status, 400)
+  const solved = await solve(client)
+  assert.equal((await client.post('/api/register', { name: '短密码', password: '12345', ...solved })).status, 400)
+  // 上一次虽然因为密码被拒，但题目已经用掉了
+  assert.equal((await client.post('/api/register', { name: '短密码', password: '123456', ...solved })).status, 400)
+  assert.equal((await client.post('/api/register', { name: '短密码', password: '123456', ...(await solve(client)) })).status, 200)
+})
+
+test('凭恢复码重设密码，旧密码和别处的登录都失效', async () => {
+  const { client, recoveryCode } = await signUp('健忘的人')
+  const other = browser()
+  assert.equal((await other.post('/api/reset', { name: '健忘的人', recoveryCode: 'AAAA-AAAA-AAAA-AAAA', password: 'new-pass-1' })).status, 400)
+  // 小写、不带横线也认
+  const typed = recoveryCode.toLowerCase().replaceAll('-', ' ')
+  assert.equal((await other.post('/api/reset', { name: '健忘的人', recoveryCode: typed, password: 'new-pass-1' })).status, 200)
+  assert.equal((await client.get('/api/me')).data.user, null)
+  assert.equal((await browser().post('/api/login', { name: '健忘的人', password: 'secret-123' })).status, 400)
+  assert.equal((await browser().post('/api/login', { name: '健忘的人', password: 'new-pass-1' })).status, 200)
+})
+
+test('留言墙：谁都能看，登录才能发；不许带链接和屏蔽词', async () => {
+  const guest = browser()
+  assert.equal((await guest.get('/api/messages?holiday=christmas')).status, 200)
+  assert.equal((await guest.post('/api/messages', { holiday: 'christmas', text: '你好' })).status, 401)
+
+  const { client } = await signUp('写字的人')
+  const posted = await client.post('/api/messages', { holiday: 'christmas', text: '  希望平安夜下雪。\r\n\r\n\r\n\r\n\r\n哪怕五分钟。  ' })
+  assert.equal(posted.status, 200)
+  assert.equal(posted.data.text, '希望平安夜下雪。\n\n\n哪怕五分钟。')
+  assert.equal(posted.data.author, '写字的人')
+
+  for (const text of ['看这里 https://example.com', '详情 www.spam.cn', '访问 abc.com 领奖', '加 微 信 聊', '']) {
+    const { status } = await client.post('/api/messages', { holiday: 'christmas', text })
+    assert.equal(status, 400, `“${text}”不应当发得出去`)
+  }
+  assert.equal((await client.post('/api/messages', { holiday: 'easter', text: '你好' })).status, 400)
+  assert.equal((await client.post('/api/messages', { holiday: 'newyear', text: '字'.repeat(MAX_TEXT) })).status, 200)
+  assert.equal((await client.post('/api/messages', { holiday: 'newyear', text: '字'.repeat(MAX_TEXT + 1) })).status, 400)
+
+  const wall = (await guest.get('/api/messages?holiday=christmas')).data
+  assert.equal(wall.length, 1)
+  assert.equal(wall[0].liked, false)
+})
+
+test('点赞是开关，一个账号只算一次；榜单按点赞数排', async () => {
+  const { client: author } = await signUp('榜一')
+  const first = (await author.post('/api/messages', { holiday: 'spring', text: '第一条' })).data
+  const second = (await author.post('/api/messages', { holiday: 'spring', text: '第二条' })).data
+  const { client: fan } = await signUp('点赞的人')
+
+  assert.deepEqual((await fan.post(`/api/messages/${first.id}/like`)).data, { liked: true, likes: 1 })
+  assert.deepEqual((await author.post(`/api/messages/${first.id}/like`)).data, { liked: true, likes: 2 })
+  assert.deepEqual((await fan.post(`/api/messages/${first.id}/like`)).data, { liked: false, likes: 1 })
+  assert.deepEqual((await fan.post(`/api/messages/${first.id}/like`)).data, { liked: true, likes: 2 })
+  assert.equal((await browser().post(`/api/messages/${first.id}/like`)).status, 401)
+
+  const newest = (await fan.get('/api/messages?holiday=spring&sort=new')).data
+  assert.deepEqual(newest.map((m: { id: string }) => m.id), [second.id, first.id])
+  const top = (await fan.get('/api/messages?holiday=spring&sort=top')).data
+  assert.deepEqual(top.map((m: { id: string }) => m.id), [first.id, second.id])
+  assert.equal(top[0].liked, true)
+  // 没登录的人看到的 liked 都是 false
+  assert.equal((await browser().get('/api/messages?holiday=spring&sort=top')).data[0].liked, false)
+  // 翻页：从第二条往前
+  const older = (await fan.get(`/api/messages?holiday=spring&before=${second.id}`)).data
+  assert.deepEqual(older.map((m: { id: string }) => m.id), [first.id])
+})
+
+test('评论', async () => {
+  const { client } = await signUp('评论的人')
+  const message = (await client.post('/api/messages', { holiday: 'christmas', text: '求评论' })).data
+  assert.equal((await browser().post(`/api/messages/${message.id}/comments`, { text: '路过' })).status, 401)
+  assert.equal((await client.post(`/api/messages/${message.id}/comments`, { text: '自己顶一下' })).status, 200)
+  assert.equal((await client.post(`/api/messages/${message.id}/comments`, { text: 'http://x.cn' })).status, 400)
+  const comments = (await browser().get(`/api/messages/${message.id}/comments`)).data
+  assert.deepEqual(comments.map((c: { author: string; text: string }) => [c.author, c.text]), [['评论的人', '自己顶一下']])
+  const wall = (await browser().get('/api/messages?holiday=christmas')).data
+  assert.equal(wall.find((m: { id: string }) => m.id === message.id).comments, 1)
+  assert.equal((await client.get('/api/messages/999999/comments')).status, 404)
+})
+
+test('给自己的胶囊：到点之前连自己也拿不到正文，数据库里存的是密文', async () => {
+  const { client } = await signUp('封胶囊的人')
+  const sealed = await client.post('/api/capsules', { holiday: 'christmas', text: '给圣诞那天的我：别熬夜。' })
+  assert.equal(sealed.status, 200)
+  assert.equal(sealed.data.unlockAt, at('2026-12-25T00:00:00+08:00'))
+  assert.equal(sealed.data.text, undefined)
+
+  const list = (await client.get('/api/capsules')).data
+  assert.equal(list.length, 1)
+  assert.equal(list[0].text, undefined)
+  assert.equal((await client.get(`/api/capsules/${sealed.data.id}`)).status, 403)
+  assert.equal((await client.get(`/api/capsules/${sealed.data.id}/comments`)).status, 403)
+  assert.equal((await client.post(`/api/capsules/${sealed.data.id}/comments`, { text: '偷看' })).status, 403)
+
+  const stored = db.prepare('SELECT text FROM capsules WHERE id = ?').get(Number(sealed.data.id)) as { text: string }
+  assert.ok(!stored.text.includes('别熬夜'))
+
+  // 零点前一秒还不行，零点整就可以
+  const start = clock
+  clock = at('2026-12-24T23:59:59+08:00')
+  assert.equal((await client.get(`/api/capsules/${sealed.data.id}`)).status, 403)
+  clock = at('2026-12-25T00:00:00+08:00')
+  assert.equal((await client.get(`/api/capsules/${sealed.data.id}`)).data.text, '给圣诞那天的我：别熬夜。')
+  // 圣诞已经到了，不能再往圣诞封
+  assert.equal((await client.post('/api/capsules', { holiday: 'christmas', text: '来不及了' })).status, 400)
+  assert.equal((await client.post('/api/capsules', { holiday: 'newyear', text: '元旦见' })).status, 200)
+  clock = start
+})
+
+test('送给好友的胶囊：只有两个人看得到，到点后都能拆开和评论', async () => {
+  const { client: giver } = await signUp('送礼的人')
+  const { client: friend } = await signUp('收礼的人')
+  const { client: stranger } = await signUp('路人')
+
+  assert.equal((await giver.post('/api/capsules', { holiday: 'spring', text: '新年好', to: '查无此人' })).status, 404)
+  assert.equal((await giver.post('/api/capsules', { holiday: 'spring', text: '加微信领红包', to: '收礼的人' })).status, 400)
+  // 账号名不分大小写、全半角
+  const gift = await giver.post('/api/capsules', { holiday: 'spring', text: '新年好，明年一起回家。', to: ' 收礼的人 ' })
+  assert.equal(gift.status, 200)
+  assert.deepEqual([gift.data.from, gift.data.to], ['送礼的人', '收礼的人'])
+
+  const inbox = (await friend.get('/api/capsules')).data
+  assert.deepEqual(inbox.map((c: { id: string; from: string }) => [c.id, c.from]), [[gift.data.id, '送礼的人']])
+  assert.equal((await stranger.get('/api/capsules')).data.length, 0)
+  assert.equal((await friend.get(`/api/capsules/${gift.data.id}`)).status, 403)
+
+  const start = clock
+  clock = at('2027-02-06T00:00:01+08:00')
+  assert.equal((await friend.get(`/api/capsules/${gift.data.id}`)).data.text, '新年好，明年一起回家。')
+  assert.equal((await giver.get(`/api/capsules/${gift.data.id}`)).data.text, '新年好，明年一起回家。')
+  assert.equal((await stranger.get(`/api/capsules/${gift.data.id}`)).status, 404)
+  assert.equal((await browser().get(`/api/capsules/${gift.data.id}`)).status, 401)
+
+  assert.equal((await friend.post(`/api/capsules/${gift.data.id}/comments`, { text: '收到啦' })).status, 200)
+  assert.equal((await giver.post(`/api/capsules/${gift.data.id}/comments`, { text: '明年见' })).status, 200)
+  assert.equal((await stranger.post(`/api/capsules/${gift.data.id}/comments`, { text: '我也看看' })).status, 404)
+  const thread = (await giver.get(`/api/capsules/${gift.data.id}/comments`)).data
+  assert.deepEqual(thread.map((c: { author: string; text: string }) => [c.author, c.text]), [
+    ['收礼的人', '收到啦'],
+    ['送礼的人', '明年见'],
+  ])
+  assert.equal((await friend.get('/api/capsules')).data[0].comments, 2)
+  const row = db.prepare('SELECT text FROM comments WHERE capsule_id = ?').get(Number(gift.data.id)) as { text: string }
+  assert.ok(!row.text.includes('收到啦'))
+  clock = start
+})
+
+test('举报和管理：隐藏留言、停用账号', async () => {
+  const { client: troll } = await signUp('捣乱的人')
+  const { client: reader } = await signUp('读者')
+  const { client: admin } = await signUp('站长本人')
+  assert.equal((await admin.get('/api/me')).data.user.admin, true)
+
+  const bad = (await troll.post('/api/messages', { holiday: 'christmas', text: '一条不合适的留言' })).data
+  const fine = (await troll.post('/api/messages', { holiday: 'christmas', text: '一条正常的留言' })).data
+  assert.equal((await reader.post(`/api/messages/${bad.id}/report`)).status, 200)
+  assert.equal((await reader.post(`/api/messages/${bad.id}/report`)).status, 200)
+
+  assert.equal((await reader.get('/api/admin/reports')).status, 403)
+  assert.equal((await reader.post(`/api/admin/messages/${bad.id}/hide`)).status, 403)
+  const reports = (await admin.get('/api/admin/reports')).data
+  assert.deepEqual(reports.map((r: { id: string; reports: number }) => [r.id, r.reports]), [[bad.id, 1]])
+
+  assert.equal((await admin.post(`/api/admin/messages/${bad.id}/hide`)).status, 200)
+  const ids = async () => (await reader.get('/api/messages?holiday=christmas')).data.map((m: { id: string }) => m.id)
+  assert.ok(!(await ids()).includes(bad.id))
+  assert.ok((await ids()).includes(fine.id))
+  assert.equal((await admin.get('/api/admin/reports')).data.length, 0)
+
+  assert.equal((await admin.post('/api/admin/users/ban', { name: '捣乱的人' })).status, 200)
+  assert.ok(!(await ids()).includes(fine.id))
+  assert.equal((await troll.get('/api/me')).data.user, null)
+  assert.equal((await browser().post('/api/login', { name: '捣乱的人', password: 'secret-123' })).status, 403)
+  assert.equal((await admin.post('/api/admin/users/ban', { name: '站长本人' })).status, 400)
+})
+
+test('登录试错太多次会被限制；别的网站发来的请求一律拒绝', async () => {
+  await signUp('被猜密码的人')
+  const guesser = browser()
+  const statuses: number[] = []
+  for (let i = 0; i < 12; i++) statuses.push((await guesser.post('/api/login', { name: '被猜密码的人', password: `guess-${i}` })).status)
+  assert.deepEqual(statuses.slice(0, 10), Array(10).fill(400))
+  assert.deepEqual(statuses.slice(10), [429, 429])
+  // 十分钟后恢复
+  clock += 11 * 60_000
+  assert.equal((await guesser.post('/api/login', { name: '被猜密码的人', password: 'secret-123' })).status, 200)
+
+  const { client } = await signUp('正常用户')
+  assert.equal((await client.post('/api/messages', { holiday: 'christmas', text: '跨站' }, { Origin: 'https://evil.example' })).status, 403)
+  // 经过反向代理、Host 被改写时，按 X-Forwarded-Host 认
+  const proxied = { Origin: 'https://unwrap.example', 'X-Forwarded-Host': 'unwrap.example' }
+  assert.equal((await client.post('/api/messages', { holiday: 'christmas', text: '经过代理' }, proxied)).status, 200)
+  assert.equal((await client.get('/api/nothing')).status, 404)
+  assert.equal((await client.get('/api/logout')).status, 405)
+})
+
+test('零散的工具函数', () => {
+  assert.equal(leadingZeroBits(Uint8Array.from([0, 0, 0b00010000])), 19)
+  assert.equal(leadingZeroBits(Uint8Array.from([0xff])), 0)
+  const key = randomBytes(32)
+  const sealed = seal(key, '悄悄话 🎁')
+  assert.notEqual(sealed, seal(key, '悄悄话 🎁'))
+  assert.equal(unseal(key, sealed), '悄悄话 🎁')
+  assert.throws(() => unseal(randomBytes(32), sealed))
+  assert.equal(cleanText('a\u0000b\tc'), 'ab\tc')
+  assert.throws(() => cleanText('   \n '))
+})

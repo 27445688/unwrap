@@ -1,0 +1,148 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AdminPanel } from './components/AdminPanel'
+import { AuthDialog } from './components/AuthDialog'
+import { Capsules } from './components/Capsules'
+import { ComposeDialog, type ComposeMode } from './components/ComposeDialog'
+import { FxOverlay } from './components/FxOverlay'
+import { Hero } from './components/Hero'
+import { TopBar } from './components/TopBar'
+import { Wall } from './components/Wall'
+import { Toaster } from './components/ui/Toaster'
+import { listCapsules } from './data/api'
+import type { Capsule, Message } from './data/types'
+import { now } from './lib/clock'
+import { messageOf } from './lib/errors'
+import { currentHoliday, holidayOf, phaseOf, type HolidayId } from './lib/holidays'
+import { loadSession, useSession } from './lib/session'
+import { toast } from './lib/toast'
+import { onSceneEvent } from './scene/events'
+import { SceneStage, type ContentBox } from './scene/SceneStage'
+
+export default function App() {
+  const [holidayId, setHolidayId] = useState<HolidayId>(() => currentHoliday(now()).id)
+  const holiday = holidayOf(holidayId)
+  const [compose, setCompose] = useState<ComposeMode | null>(null)
+  const [draft, setDraft] = useState('')
+  const [wallRev, setWallRev] = useState(0)
+  const [freshId, setFreshId] = useState<string | null>(null)
+  // 胶囊列表连同它属于谁一起存：换了账号，上一个人的列表立刻不再显示
+  const [owned, setOwned] = useState<{ owner: string; list: Capsule[] }>({ owner: '', list: [] })
+  const [heroVisible, setHeroVisible] = useState(true)
+  const { user, asking } = useSession()
+  const [heroBox, setHeroBox] = useState<ContentBox | null>(null)
+  const hero = useRef<HTMLElement>(null)
+
+  // 配色跟着节日走（见 index.css 里的 data-holiday）
+  useLayoutEffect(() => {
+    document.documentElement.dataset.holiday = holidayId
+  }, [holidayId])
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setHeroVisible(entry.isIntersecting), {
+      threshold: 0.2,
+    })
+    observer.observe(hero.current!)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    loadSession().catch((error: unknown) => toast(messageOf(error)))
+  }, [])
+
+  // 登录、退出、换账号后，胶囊列表跟着换
+  const userName = user?.name
+  const capsules = userName && owned.owner === userName ? owned.list : []
+  useEffect(() => {
+    if (!userName) return
+    let alive = true
+    listCapsules()
+      .then((list) => alive && setOwned({ owner: userName, list }))
+      .catch((error: unknown) => toast(messageOf(error)))
+    return () => {
+      alive = false
+    }
+  }, [userName])
+
+  useEffect(() => {
+    onSceneEvent((event) => {
+      if (event.type === 'notice') toast(event.text)
+      else document.getElementById('capsules')?.scrollIntoView({ behavior: 'smooth' })
+    })
+    return () => onSceneEvent(null)
+  }, [])
+
+  useEffect(() => {
+    if (freshId) document.getElementById('wall')?.scrollIntoView({ behavior: 'smooth' })
+  }, [freshId])
+
+  function onPosted(message: Message) {
+    setDraft('')
+    setCompose(null)
+    setHolidayId(message.holiday)
+    setFreshId(message.id)
+    setWallRev((n) => n + 1)
+    toast(`已贴到${holidayOf(message.holiday).short}留言墙`)
+  }
+
+  function onSealed(capsule: Capsule) {
+    setDraft('')
+    setOwned((current) => ({ ...current, list: [...current.list, capsule] }))
+  }
+
+  return (
+    <>
+      <SceneStage
+        holiday={holidayId}
+        quiet={!heroVisible || compose !== null}
+        gifts={capsules.filter((c) => c.holiday === 'christmas').length}
+        content={heroBox}
+      />
+      <div className="relative z-10">
+        <TopBar capsuleCount={capsules.length} />
+        <main>
+          <Hero
+            ref={hero}
+            holiday={holiday}
+            onSelect={setHolidayId}
+            onCompose={() => setCompose('private')}
+            onLayout={(right, bottom, floor) =>
+              setHeroBox((box) =>
+                box && box.right === right && box.bottom === bottom && box.floor === floor ? box : { right, bottom, floor },
+              )
+            }
+          />
+          <div className="below-hero">
+            <Capsules capsules={capsules} onSeal={() => setCompose('private')} onGift={() => setCompose('friend')} />
+            <Wall
+              holiday={holiday}
+              viewer={userName ?? ''}
+              rev={wallRev}
+              freshId={freshId}
+              canPost={phaseOf(holiday, now()) !== 'past'}
+              onCompose={() => setCompose('public')}
+            />
+            {user?.admin && <AdminPanel />}
+            <footer className="px-5 pt-6 pb-10 text-center text-xs leading-relaxed text-ink-faint">
+              <p>Unwrap 拆封日 · 现在封好，过节见</p>
+              <p>所有倒计时和开封时间均为北京时间</p>
+            </footer>
+          </div>
+        </main>
+      </div>
+      {compose && (
+        <ComposeDialog
+          initialMode={compose}
+          initialHoliday={holidayId}
+          draft={draft}
+          onDraft={setDraft}
+          onPosted={onPosted}
+          onSealed={onSealed}
+          onClose={() => setCompose(null)}
+        />
+      )}
+      {asking && <AuthDialog />}
+      <FxOverlay />
+      <Toaster />
+    </>
+  )
+}

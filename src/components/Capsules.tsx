@@ -1,0 +1,120 @@
+import { Gift, Lock, LockOpen } from 'lucide-react'
+import { useState } from 'react'
+import { addCapsuleComment, listCapsuleComments, openCapsule } from '../data/api'
+import type { Capsule } from '../data/types'
+import { useNow } from '../lib/clock'
+import { messageOf } from '../lib/errors'
+import { beijingDate, remainingText } from '../lib/format'
+import { holidayOf } from '../lib/holidays'
+import { useSession } from '../lib/session'
+import { toast } from '../lib/toast'
+import { CapsuleArt } from './CapsuleArt'
+import { CommentThread } from './CommentThread'
+
+function CapsuleCard({ capsule, nowMs, me }: { capsule: Capsule; nowMs: number; me: string }) {
+  const holiday = holidayOf(capsule.holiday)
+  const ready = nowMs >= capsule.unlockAt
+  const [text, setText] = useState<string | null>(null)
+  const [shaking, setShaking] = useState(false)
+  // 给自己的、送出去的、收到的
+  const whose = capsule.from !== me ? `来自 ${capsule.from}` : capsule.to !== me ? `送给 ${capsule.to}` : '给自己'
+
+  function onPress() {
+    if (ready) {
+      openCapsule(capsule.id)
+        .then(setText)
+        .catch((error: unknown) => toast(messageOf(error)))
+    } else {
+      setShaking(true)
+      toast(`还没到时间，${holiday.name}零点见`)
+    }
+  }
+
+  return (
+    <li className="card p-4">
+      <div className="flex items-center gap-4">
+        <button
+          type="button"
+          onClick={onPress}
+          onAnimationEnd={() => setShaking(false)}
+          className={`shrink-0 rounded-2xl ${shaking ? 'shake' : ''}`}
+          aria-label={
+            ready ? `拆开${whose}的${holiday.capsule}` : `${whose}的${holiday.capsule}，${holiday.name}开封，还没到时间`
+          }
+        >
+          <CapsuleArt holiday={capsule.holiday} className="size-24" />
+        </button>
+        <div className="min-w-0">
+          <p className="truncate text-xs text-gold">{whose}</p>
+          <p className="mt-0.5 flex items-center gap-1.5 font-medium">
+            {ready ? (
+              <LockOpen size={15} className="text-gold" aria-hidden="true" />
+            ) : (
+              <Lock size={15} className="text-ink-faint" aria-hidden="true" />
+            )}
+            {holiday.name}开封
+          </p>
+          <p className="mt-0.5 text-sm text-ink-muted tabular-nums">
+            {ready ? '到时间了，点一下拆开' : `还有 ${remainingText(capsule.unlockAt - nowMs)}`}
+          </p>
+          <p className="mt-0.5 text-xs text-ink-faint">封于 {beijingDate(capsule.createdAt)}</p>
+        </div>
+      </div>
+      {text !== null && (
+        <>
+          <p className="mt-3 border-t border-line pt-3 leading-relaxed break-words whitespace-pre-wrap">{text}</p>
+          <CommentThread
+            load={() => listCapsuleComments(capsule.id)}
+            add={(comment) => addCapsuleComment(capsule.id, comment)}
+          />
+        </>
+      )}
+    </li>
+  )
+}
+
+export function Capsules({
+  capsules,
+  onSeal,
+  onGift,
+}: {
+  capsules: Capsule[]
+  onSeal: () => void
+  onGift: () => void
+}) {
+  const nowMs = useNow()
+  const { user } = useSession()
+  return (
+    <section id="capsules" className="mx-auto max-w-6xl scroll-mt-4 px-4 pt-20 sm:px-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="max-w-xl">
+          <h2 className="font-display text-3xl sm:text-4xl">我的胶囊</h2>
+          <p className="mt-1 text-sm text-ink-muted">
+            封给自己的，和好友之间互送的。到所选节日的零点（北京时间）自动解锁，在那之前谁也打不开。
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" className="btn-ghost" onClick={onSeal}>
+            <Lock size={16} aria-hidden="true" />
+            封给自己
+          </button>
+          <button type="button" className="btn-ghost" onClick={onGift}>
+            <Gift size={16} aria-hidden="true" />
+            送给好友
+          </button>
+        </div>
+      </div>
+      {!user || capsules.length === 0 ? (
+        <p className="card mt-6 p-6 text-ink-muted">
+          {user ? '还没有胶囊。写一句给节日那天的自己，或者悄悄送一个给好友。' : '登录后，你封的和别人送你的胶囊都会出现在这里。'}
+        </p>
+      ) : (
+        <ul className="mt-6 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {capsules.map((capsule) => (
+            <CapsuleCard key={capsule.id} capsule={capsule} nowMs={nowMs} me={user.name} />
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}

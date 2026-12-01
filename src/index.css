@@ -1,0 +1,507 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: var(--ff-sans);
+  --font-display: var(--ff-display);
+  --color-page: var(--page);
+  --color-panel: var(--panel);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+  --color-gold: var(--gold);
+  --color-gold-ink: var(--gold-ink);
+  --color-tint: var(--tint);
+}
+
+/* 中文标题用思源宋体的子集：只含标题里用到的那几十个字，7 KB。
+   安卓和 Windows 没有像样的系统宋体，不自带的话标题会掉回黑体。见 scripts/title-font.mjs */
+@font-face {
+  font-family: 'Unwrap Title';
+  src: url('./assets/fonts/title-sc.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* 三个节日共用一套暖金主色，只换底色和点缀色 */
+:root {
+  color-scheme: dark;
+  /* 正文用系统字体；数字和西文用 DM Serif Display，中文标题用上面的思源宋体子集，子集里没有的字落到系统宋体 */
+  --ff-sans: system-ui, -apple-system, 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --ff-display: 'DM Serif Display', 'Unwrap Title', 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'STZhongsong', 'SimSun', serif;
+  --gold: #e9c46a;
+  --gold-hi: #fbe9b7;
+  --gold-lo: #b8863b;
+  --gold-ink: #1c1305;
+  --ink: #f5f2ea;
+  --ink-muted: rgb(245 242 234 / 0.7);
+  --ink-faint: rgb(245 242 234 / 0.5);
+  --line: rgb(255 255 255 / 0.1);
+  --raised: rgb(255 255 255 / 0.06);
+  --page: #050b14;
+  --panel: #0b1a22;
+  --surface: rgb(9 20 27 / 0.84);
+  --tint: #ef6272;
+}
+
+:root[data-holiday='newyear'] {
+  --hero-shade: 0.66;
+  --page: #03051a;
+  --panel: #0c1030;
+  --surface: rgb(9 12 38 / 0.86);
+  --tint: #8fb0ff;
+}
+
+:root[data-holiday='spring'] {
+  --hero-shade: 0.66;
+  --page: #120303;
+  --panel: #260a0a;
+  --surface: rgb(34 8 8 / 0.86);
+  --tint: #ff7a5c;
+}
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: var(--ff-sans);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 900ms ease;
+  }
+
+  button,
+  [role='button'] {
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* ---------- 场景 ---------- */
+  .scene-stage {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    /* 场景还没加载出来时，先是一片由深到浅的夜空 */
+    background: linear-gradient(180deg, #010308, var(--page) 70%);
+  }
+
+  .scene-canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .scene-layer {
+    animation: fade-in 900ms ease both;
+  }
+
+  .fx-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  /* 首屏本身就是场景的触控面：横向拖动转场景，纵向滑动照常滚页面 */
+  .hero {
+    cursor: grab;
+    touch-action: pan-y;
+  }
+
+  .hero:active {
+    cursor: grabbing;
+  }
+
+  /* 首屏文字背后压一层暗角，保证压在极光和烟花上也看得清 */
+  .hero::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 70% 46% at 50% 36%, rgb(0 0 0 / var(--hero-shade, 0.5)), transparent 72%);
+    pointer-events: none;
+  }
+
+  /* 首屏的小字可能压在雪地、屋顶这些亮处，垫一层暗影保证看得清。
+     金色渐变字不能用：阴影会透过镂空的字形把它压暗 */
+  .hero-note {
+    text-shadow:
+      0 1px 10px rgb(0 0 0 / 0.6),
+      0 0 2px rgb(0 0 0 / 0.5);
+  }
+
+  /* 首屏以下：场景仍在背后，但压暗到不干扰阅读 */
+  .below-hero {
+    position: relative;
+    background: linear-gradient(
+      180deg,
+      transparent 0,
+      color-mix(in srgb, var(--page) 86%, transparent) 140px,
+      color-mix(in srgb, var(--page) 93%, transparent) 100%
+    );
+    transition: background-color 900ms ease;
+  }
+
+  /* ---------- 金色文字 ---------- */
+  .text-gold-gradient {
+    background-image: linear-gradient(180deg, var(--gold-hi) 8%, var(--gold) 52%, var(--gold-lo) 96%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .gold-glow {
+    filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.6)) drop-shadow(0 2px 18px rgb(233 196 106 / 0.3));
+  }
+
+  /* ---------- 倒计时数字 ---------- */
+  .digit {
+    position: relative;
+    display: inline-block;
+    width: 0.6em;
+    height: 1.1em;
+    overflow: hidden;
+    line-height: 1.1;
+    text-align: center;
+    vertical-align: bottom;
+  }
+
+  .digit-face {
+    display: block;
+  }
+
+  .digit-face.is-in {
+    animation: digit-in 420ms cubic-bezier(0.3, 0, 0.2, 1) both;
+  }
+
+  .digit-face.is-out {
+    position: absolute;
+    inset: 0;
+    animation: digit-out 420ms cubic-bezier(0.3, 0, 0.2, 1) both;
+  }
+
+  /* ---------- 分段切换 ---------- */
+  .seg {
+    position: relative;
+    display: grid;
+    grid-auto-columns: 1fr;
+    grid-auto-flow: column;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+  }
+
+  .seg-thumb {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / var(--count));
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--gold) 18%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold) 55%, transparent);
+    transform: translateX(calc(var(--index) * 100%));
+    transition: transform 320ms cubic-bezier(0.3, 1.2, 0.4, 1);
+  }
+
+  .seg-item {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    /* 320px 宽的小屏上三段也要排得下 */
+    gap: clamp(3px, 1.2vw, 6px);
+    padding: 0 clamp(8px, 3vw, 16px);
+    border-radius: 999px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    transition: color 200ms ease;
+  }
+
+  .seg-item[aria-pressed='true'] {
+    color: var(--ink);
+  }
+
+  .seg-item:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  /* ---------- 按钮 ---------- */
+  .btn-primary {
+    display: inline-flex;
+    min-height: 52px;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 0 28px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, var(--gold-hi), var(--gold) 55%, #d9ad4e);
+    box-shadow: 0 10px 34px rgb(233 196 106 / 0.32);
+    color: var(--gold-ink);
+    font-weight: 600;
+    transition:
+      transform 160ms ease,
+      box-shadow 200ms ease,
+      opacity 200ms ease;
+  }
+
+  .btn-primary:hover {
+    box-shadow: 0 12px 40px rgb(233 196 106 / 0.46);
+  }
+
+  .btn-primary:active {
+    transform: scale(0.97);
+  }
+
+  .btn-primary:disabled {
+    cursor: not-allowed;
+    box-shadow: none;
+    opacity: 0.45;
+  }
+
+  .btn-ghost {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 16px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink);
+    font-size: 0.875rem;
+    transition:
+      background-color 200ms ease,
+      transform 160ms ease;
+  }
+
+  .btn-ghost:hover {
+    background: rgb(255 255 255 / 0.1);
+  }
+
+  .btn-ghost:active {
+    transform: scale(0.97);
+  }
+
+  /* ---------- 卡片 ---------- */
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: var(--surface);
+    transition:
+      background-color 900ms ease,
+      border-color 300ms ease;
+  }
+
+  @media (hover: hover) {
+    .msg-card:hover {
+      border-color: rgb(255 255 255 / 0.2);
+    }
+  }
+
+  .card-fresh {
+    animation: card-fresh 1600ms ease both;
+  }
+
+  .like-count.is-bumped {
+    animation: bump 320ms cubic-bezier(0.3, 1.6, 0.5, 1);
+  }
+
+  .shake {
+    animation: shake 420ms ease;
+  }
+
+  /* ---------- 弹层 ---------- */
+  .dialog-root {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .dialog-scrim {
+    position: absolute;
+    inset: 0;
+    background: rgb(0 0 0 / 0.62);
+    animation: fade-in 200ms ease both;
+  }
+
+  .dialog-panel {
+    position: relative;
+    width: 100%;
+    max-width: 560px;
+    max-height: 92dvh;
+    overflow-y: auto;
+    padding: 20px 20px max(20px, env(safe-area-inset-bottom));
+    border: 1px solid var(--line);
+    border-radius: 24px 24px 0 0;
+    background: var(--panel);
+    box-shadow: 0 -12px 60px rgb(0 0 0 / 0.5);
+    animation: sheet-in 320ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+
+  @media (min-width: 640px) {
+    .dialog-root {
+      align-items: center;
+      padding: 24px;
+    }
+
+    .dialog-panel {
+      padding: 28px;
+      border-radius: 24px;
+      animation-name: pop-in;
+    }
+  }
+
+  .field {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: rgb(0 0 0 / 0.25);
+    color: var(--ink);
+    font-size: 1rem;
+    transition: border-color 200ms ease;
+  }
+
+  .field::placeholder {
+    color: var(--ink-faint);
+  }
+
+  .field:focus {
+    border-color: color-mix(in srgb, var(--gold) 70%, transparent);
+    outline: none;
+  }
+
+  /* ---------- 提示 ---------- */
+  .toast {
+    position: fixed;
+    bottom: max(24px, env(safe-area-inset-bottom));
+    left: 50%;
+    z-index: 70;
+    max-width: calc(100vw - 32px);
+    padding: 12px 20px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--panel);
+    box-shadow: 0 10px 40px rgb(0 0 0 / 0.5);
+    font-size: 0.875rem;
+    translate: -50% 0;
+    animation: toast-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes digit-in {
+  from {
+    opacity: 0;
+    transform: translateY(-70%);
+  }
+}
+
+@keyframes digit-out {
+  to {
+    opacity: 0;
+    transform: translateY(70%);
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(48px);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes bump {
+  50% {
+    transform: scale(1.35);
+  }
+}
+
+@keyframes shake {
+  20%,
+  60% {
+    transform: translateX(-5px) rotate(-2deg);
+  }
+
+  40%,
+  80% {
+    transform: translateX(5px) rotate(2deg);
+  }
+}
+
+@keyframes card-fresh {
+  0% {
+    border-color: var(--gold);
+    box-shadow: 0 0 0 0 rgb(233 196 106 / 0.5);
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+
+  30% {
+    opacity: 1;
+    transform: none;
+  }
+
+  100% {
+    box-shadow: 0 0 0 16px rgb(233 196 106 / 0);
+  }
+}
