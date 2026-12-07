@@ -395,3 +395,38 @@ export function mountainTexture(): THREE.Texture {
   t.wrapS = THREE.RepeatWrapping
   return t
 }
+
+/** 圆形广场的铺地：一圈圈石板深浅交替，其中两圈是镶边 */
+export function pavingTexture(slabs: [string, string], trim: string): THREE.Texture {
+  const S = 1024
+  const { canvas, g } = make(S, S)
+  g.fillStyle = slabs[0]
+  g.fillRect(0, 0, S, S)
+  g.translate(S / 2, S / 2)
+  const rings = 24
+  for (let i = 0; i < rings; i++) {
+    const outer = (S / 2) * (1 - i / rings)
+    const inner = (S / 2) * (1 - (i + 1) / rings)
+    g.fillStyle = i === 1 || i === 9 ? trim : slabs[i % 2]
+    g.beginPath()
+    g.arc(0, 0, outer, 0, TAU)
+    g.fill()
+    // 石板之间的缝
+    g.strokeStyle = 'rgba(12, 12, 16, 0.55)'
+    g.lineWidth = 1.5
+    g.beginPath()
+    g.arc(0, 0, outer, 0, TAU)
+    g.stroke()
+    const joints = Math.round((outer * TAU) / 34)
+    for (let k = 0; k < joints; k++) {
+      const a = ((k + (i % 2) * 0.5) / joints) * TAU
+      g.beginPath()
+      g.moveTo(Math.cos(a) * inner, Math.sin(a) * inner)
+      g.lineTo(Math.cos(a) * outer, Math.sin(a) * outer)
+      g.stroke()
+    }
+  }
+  const t = texture(canvas)
+  t.anisotropy = 8
+  return t
+}

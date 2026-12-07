@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { seeded } from '../scene/util'
 
 export const TAU = Math.PI * 2
@@ -7,6 +8,68 @@ const TONE = `
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 `
+
+/** 以场景中心为原点的极坐标：angle 为 0 时在 +z 方向（镜头起始的一侧），往 +x 方向转 */
+export function polar(angle: number, r: number, y = 0): THREE.Vector3 {
+  return new THREE.Vector3(Math.sin(angle) * r, y, Math.cos(angle) * r)
+}
+
+/**
+ * 给一块几何体整体上一个颜色，好和别的拼成一个网格（材质要开 vertexColors）。
+ * 颜色的分量可以大于 1：配不受光照的材质时就是一块发光的面
+ */
+export function tinted(geometry: THREE.BufferGeometry, color: THREE.ColorRepresentation): THREE.BufferGeometry {
+  // 拉伸出来的几何体没有索引，和别的拼不到一起，先补上
+  const indexed = geometry.index ? geometry : mergeVertices(geometry)
+  const tint = new THREE.Color(color)
+  const count = indexed.attributes.position.count
+  const colors = new Float32Array(count * 3)
+  for (let i = 0; i < count; i++) colors.set([tint.r, tint.g, tint.b], i * 3)
+  indexed.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return indexed
+}
+
+const UP = new THREE.Vector3(0, 1, 0)
+
+/** 一根从 a 到 b 的棍子，a 端粗 r0、b 端粗 r1 */
+export function stick(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1 = r0, sides = 6): THREE.BufferGeometry {
+  const geometry = new THREE.CylinderGeometry(r1, r0, a.distanceTo(b), sides)
+  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, b.clone().sub(a).normalize()))
+  return geometry.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+}
+
+/** 把一行字变成点阵：每个亮点的列、行（行从上往下数），和总列数。用来排灯泡招牌 */
+export function dotMatrix(
+  text: string,
+  weight: number,
+  family: string,
+  rows: number,
+): { dots: [col: number, row: number][]; cols: number } {
+  const cell = 8
+  const canvas = document.createElement('canvas')
+  const g = canvas.getContext('2d')!
+  g.font = `${weight} 100px ${family}`
+  const m = g.measureText(text)
+  // 把字缩放到正好 rows 行高
+  const scale = (rows * cell) / (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent)
+  const cols = Math.ceil(((m.actualBoundingBoxLeft + m.actualBoundingBoxRight) * scale) / cell)
+  canvas.width = cols * cell
+  canvas.height = rows * cell
+  g.font = `${weight} ${100 * scale}px ${family}`
+  g.fillStyle = '#fff'
+  g.fillText(text, m.actualBoundingBoxLeft * scale, m.actualBoundingBoxAscent * scale)
+  const data = g.getImageData(0, 0, canvas.width, canvas.height).data
+  const dots: [number, number][] = []
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      // 取格子正中 4×4 像素的平均覆盖率
+      let sum = 0
+      for (let y = 2; y < 6; y++) for (let x = 2; x < 6; x++) sum += data[((row * cell + y) * canvas.width + col * cell + x) * 4 + 3]
+      if (sum > 16 * 120) dots.push([col, row])
+    }
+  }
+  return { dots, cols }
+}
 
 /** 释放一个场景占用的显存：几何体、材质、贴图 */
 export function disposeScene(scene: THREE.Scene) {
@@ -46,6 +109,72 @@ export function gradientDome(stops: [number, string][]): THREE.Mesh {
   )
   dome.renderOrder = -10
   return dome
+}
+
+/**
+ * 被地面的灯光映亮的云：贴在天穹内侧的一圈，地平线附近最浓，往天顶渐渐散开。
+ * 返回的网格可以绕竖轴慢慢转，云就在飘。
+ */
+export function cloudLayer(seed: number, tint: THREE.ColorRepresentation, opacity: number, low: boolean): THREE.Mesh {
+  const W = low ? 512 : 1024
+  const H = low ? 128 : 256
+  const rng = seeded(seed)
+  // 一张横向首尾相接的随机格点，叠几层不同粗细的，就是云的形状
+  const PERIOD = 8
+  const lattice = Array.from({ length: 5 }, (_, octave) => {
+    const cols = PERIOD << octave
+    const rows = (3 << octave) + 1
+    return { cols, rows, values: Float32Array.from({ length: cols * rows }, () => rng()) }
+  })
+  const smooth = (t: number) => t * t * (3 - 2 * t)
+  const noise = (u: number, v: number) => {
+    let sum = 0
+    let weight = 0.5
+    for (const { cols, rows, values } of lattice) {
+      const x = u * cols
+      const y = v * (rows - 1)
+      const x0 = Math.floor(x)
+      const y0 = Math.min(rows - 2, Math.floor(y))
+      const fx = smooth(x - x0)
+      const fy = smooth(y - y0)
+      const a = values[y0 * cols + (x0 % cols)]
+      const b = values[y0 * cols + ((x0 + 1) % cols)]
+      const c = values[(y0 + 1) * cols + (x0 % cols)]
+      const d = values[(y0 + 1) * cols + ((x0 + 1) % cols)]
+      sum += (a + (b - a) * fx + (c - a + (a - b + d - c) * fx) * fy) * weight
+      weight *= 0.5
+    }
+    return sum / 0.96875
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  const g = canvas.getContext('2d')!
+  const image = g.createImageData(W, H)
+  for (let y = 0; y < H; y++) {
+    // 贴图的最下面一行是地平线
+    const v = 1 - y / (H - 1)
+    const band = Math.min(1, v / 0.1) * (1 - THREE.MathUtils.smoothstep(v, 0.5, 1))
+    for (let x = 0; x < W; x++) {
+      const n = noise(x / W, v)
+      const i = (y * W + x) * 4
+      // 云越厚的地方越亮，越靠近地平线越亮
+      const light = 255 * Math.min(1, (0.35 + 0.65 * n * n * 2.2) * (1.15 - v * 0.6))
+      image.data[i] = image.data[i + 1] = image.data[i + 2] = light
+      image.data[i + 3] = 255 * THREE.MathUtils.smoothstep(n, 0.46, 0.74) * band
+    }
+  }
+  g.putImageData(image, 0, 0)
+  const map = new THREE.CanvasTexture(canvas)
+  map.colorSpace = THREE.SRGBColorSpace
+  map.wrapS = THREE.RepeatWrapping
+  // 从仰角 2 度到 52 度的一圈
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(408, 48, 10, 0, TAU, THREE.MathUtils.degToRad(38), THREE.MathUtils.degToRad(50)),
+    new THREE.MeshBasicMaterial({ map, color: tint, transparent: true, opacity, side: THREE.BackSide, fog: false, depthWrite: false }),
+  )
+  mesh.renderOrder = -7
+  return mesh
 }
 
 /** 星空：只在地平线以上，各自闪烁 */
@@ -163,7 +292,7 @@ export function glowPoints(
         varying vec3 vColor;
         void main() {
           vColor = aColor * (1.0 - uBlink * (0.5 + 0.5 * sin(uTime * aExtra.z + aExtra.y)));
-          vec4 mv = viewMatrix * vec4(position, 1.0);
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mv;
           gl_PointSize = clamp(aExtra.x * uScale / max(0.1, -mv.z), 2.0, 96.0);
         }
@@ -325,6 +454,11 @@ export class Sparks {
     this.points = new THREE.Points(geometry, material)
     this.points.frustumCulled = false
     this.points.renderOrder = 6
+  }
+
+  /** 粒子池用掉了几成 */
+  get load(): number {
+    return this.count / this.capacity
   }
 
   emit(

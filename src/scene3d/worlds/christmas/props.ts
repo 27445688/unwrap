@@ -357,8 +357,8 @@ export function makeSnowman() {
   }
 }
 
-/** 一盏老式路灯 */
-export function makeLamp(dot: THREE.Texture): THREE.Group {
+/** 一盏老式路灯。withLight 为 false 时只有光晕，不真的照亮四周（灯多了费性能） */
+export function makeLamp(dot: THREE.Texture, withLight = true): THREE.Group {
   const group = new THREE.Group()
   const iron = new THREE.MeshStandardMaterial({ color: 0x1b1e22, roughness: 0.55, metalness: 0.6 })
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 2.7, 10), iron)
@@ -377,8 +377,11 @@ export function makeLamp(dot: THREE.Texture): THREE.Group {
   cap.scale.y = 0.45
   const glow = glowSprite(dot, 0xffb866, 0.3, 1.5)
   glow.position.y = 2.9
-  const light = new THREE.PointLight(0xffb866, 5, 11, 2)
-  light.position.y = 2.9
-  group.add(pole, foot, cage, glass, roof, cap, glow, light)
+  group.add(pole, foot, cage, glass, roof, cap, glow)
+  if (withLight) {
+    const light = new THREE.PointLight(0xffb866, 5, 11, 2)
+    light.position.y = 2.9
+    group.add(light)
+  }
   return group
 }

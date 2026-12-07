@@ -7,9 +7,9 @@ import { Countdown } from './Countdown'
 import { HolidaySwitcher } from './HolidaySwitcher'
 
 const HINTS: Record<HolidayId, string> = {
-  christmas: '左右拖动看看四周，点一点树、礼物、雪人和小屋',
-  newyear: '点夜空放烟花，左右拖动看江景',
-  spring: '点夜空放烟花，点水面放孔明灯，灯笼也可以推一推',
+  christmas: '拖动绕树一圈，点点小火车、邮筒、雪人和礼物',
+  newyear: '拖动绕钟楼一圈，点夜空放烟花，点钟楼和摩天轮',
+  spring: '拖动绕塔一圈，点夜空、水面、鞭炮和龙灯试试',
 }
 
 export function Hero({

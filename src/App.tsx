@@ -66,6 +66,7 @@ export default function App() {
   useEffect(() => {
     onSceneEvent((event) => {
       if (event.type === 'notice') toast(event.text)
+      else if (event.type === 'compose') setCompose('private')
       else document.getElementById('capsules')?.scrollIntoView({ behavior: 'smooth' })
     })
     return () => onSceneEvent(null)

@@ -7,7 +7,7 @@ import type { HolidayId } from '../lib/holidays'
 import type { SceneInput } from '../scene/input'
 import { WORLD_LOADERS } from './loaders'
 
-/** 镜头怎么摆。位置和注视点都是相对 pivot 的偏移，拖动时绕 pivot 的竖轴转 */
+/** 镜头怎么摆。位置和注视点都是相对 pivot 的偏移，拖动时绕 pivot 的竖轴转，可以转满一圈 */
 export interface Framing {
   fov: number
   pivot: THREE.Vector3
@@ -17,8 +17,6 @@ export interface Framing {
   shiftX: number
   shiftY: number
   azimuth: number
-  /** 拖动能转多远（弧度）；null 表示可以转满一圈 */
-  range: number | null
 }
 
 /** 视口，以及首屏文字占掉的范围（像素）。场景据此把主体摆到文字挡不住的地方 */
@@ -29,6 +27,46 @@ export interface ViewInfo {
   contentBottom: number
   /** 场景主体的脚最低能落到哪里（手机上主按钮浮在屏幕底部，要让开它） */
   floor: number
+}
+
+/** 场景的主角有多大。up、down 是从注视点往上到顶、往下到脚（含脚边的东西）各有多少个单位 */
+export interface Hero {
+  width: number
+  up: number
+  down: number
+  lookY: number
+  eyeY: number
+  /** 镜头绕主角一圈的半径。会挡住视线的东西都要摆在这个圈的外面 */
+  orbit: number
+  /** 竖屏时镜头先绕到哪个角度 */
+  tallAzimuth?: number
+}
+
+/**
+ * 把主角摆在首屏文字挡不住的地方：文字右边，或者文字下面，哪种能摆得更大就用哪种。
+ * 镜头离主角的距离是固定的，主角在屏幕上该多大，靠视角的宽窄来调。可以绕着转一整圈。
+ */
+export function frameHero(view: ViewInfo, hero: Hero): Framing {
+  const { width: w, height: h, floor } = view
+  const tall = hero.up + hero.down
+  const beside = Math.min(((w - view.contentRight) * 0.96) / hero.width, (floor - h * 0.08) / tall)
+  const below = Math.min((w * 0.9) / hero.width, (floor - view.contentBottom - 6) / tall)
+  const side = beside >= below
+  const wanted = Math.max(beside, below, 1)
+  const fov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(h / (2 * hero.orbit * wanted))), 30, 78)
+  const pxPerUnit = h / (2 * Math.tan(THREE.MathUtils.degToRad(fov) / 2) * hero.orbit)
+  const centerX = side ? (view.contentRight + w * 0.985) / 2 : w * 0.56
+  // 屏幕太小、视角放到最宽还是摆不下时，主角的顶贴着文字，脚压到按钮后面去
+  const centerY = Math.max(floor - hero.down * pxPerUnit, side ? 0 : view.contentBottom + 6 + hero.up * pxPerUnit)
+  return {
+    fov,
+    pivot: new THREE.Vector3(0, 0, 0),
+    eye: new THREE.Vector3(0, hero.eyeY, hero.orbit),
+    look: new THREE.Vector3(0, hero.lookY, 0),
+    shiftX: (centerX - w / 2) / w,
+    shiftY: (centerY - h / 2) / h,
+    azimuth: side ? 0 : (hero.tallAzimuth ?? 0),
+  }
 }
 
 export interface FrameContext {
@@ -62,6 +100,10 @@ export interface WorldEnv {
 }
 
 const FADE_MS = 420
+/** 松手后惯性最快转多快（弧度每秒）。不设上限的话，快速一甩能转好几圈 */
+const MAX_SPIN = 2.2
+/** 没人碰的时候镜头自己绕着主角走的速度：一圈七八分钟 */
+const AUTO_ORBIT = 0.014
 
 export class Stage3D implements SceneInput {
   private canvas: HTMLCanvasElement
@@ -93,6 +135,8 @@ export class Stage3D implements SceneInput {
   private spin = 0
   private dragging = false
   private dragAt = 0
+  /** 距离上一次拖动或点击过了多久（秒） */
+  private idle = 0
   // 指针位置（-1..1）带来的轻微视差，和横向移动带来的风
   private pointer = new THREE.Vector2()
   private parallax = new THREE.Vector2()
@@ -135,6 +179,8 @@ export class Stage3D implements SceneInput {
     canvas.addEventListener('webglcontextlost', this.onSlow)
     canvas.style.opacity = '0'
     canvas.style.transition = `opacity ${FADE_MS}ms ease`
+    // 开发时在控制台和自动化截图里用：__stage.turn = 1.57 把镜头转到指定角度
+    if (import.meta.env.DEV) Object.assign(window, { __stage: this })
   }
 
   /** 切到某个节日的世界：没建过就先建，然后暗转过去。传 null 表示暂时让位给平面场景 */
@@ -171,6 +217,7 @@ export class Stage3D implements SceneInput {
     world.setGifts?.(this.gifts)
     this.turn = 0
     this.spin = 0
+    this.idle = 0
     this.stale = true
     this.last = 0
     this.schedule()
@@ -200,6 +247,7 @@ export class Stage3D implements SceneInput {
     const ndc = new THREE.Vector2(((x - box.left) / box.width) * 2 - 1, -((y - box.top) / box.height) * 2 + 1)
     this.raycaster.setFromCamera(ndc, this.camera)
     this.world.tap(this.raycaster)
+    this.idle = 0
   }
 
   drag(dx: number) {
@@ -209,9 +257,10 @@ export class Stage3D implements SceneInput {
     this.turn += angle
     // 记下松手前的角速度，松手后靠惯性继续转一会儿
     const dt = Math.max(8, now - this.dragAt) / 1000
-    this.spin = this.dragging ? this.spin * 0.5 + (angle / dt) * 0.5 : 0
+    this.spin = this.dragging ? THREE.MathUtils.clamp(this.spin * 0.5 + (angle / dt) * 0.5, -MAX_SPIN, MAX_SPIN) : 0
     this.dragAt = now
     this.dragging = true
+    this.idle = 0
   }
 
   release() {
@@ -257,20 +306,15 @@ export class Stage3D implements SceneInput {
     if (!framing) return
 
     if (!this.dragging) {
-      this.turn += this.spin * dt
+      this.idle += dt
+      // 松手后先靠惯性转一会儿；几秒没人碰，镜头就自己绕着主角慢慢走，四周的景物轮流转到眼前
+      this.turn += (this.spin + AUTO_ORBIT * THREE.MathUtils.smoothstep(this.idle, 3, 8)) * dt
       this.spin *= Math.exp(-2.6 * dt)
-    }
-    if (framing.range !== null) {
-      const limited = THREE.MathUtils.clamp(this.turn, -framing.range, framing.range)
-      if (limited !== this.turn) this.spin = 0
-      this.turn = limited
     }
     this.parallax.lerp(this.pointer, Math.min(1, dt * 3))
     this.wind *= Math.exp(-dt * 1.8)
 
-    // 没人碰的时候镜头也在缓缓左右移动，看得出纵深
-    const sway = Math.sin(this.t * 0.13) * 0.06
-    const azimuth = framing.azimuth + this.turn + sway + this.parallax.x * 0.03
+    const azimuth = framing.azimuth + this.turn + this.parallax.x * 0.03
     const cos = Math.cos(azimuth)
     const sin = Math.sin(azimuth)
     const { pivot, eye, look } = framing

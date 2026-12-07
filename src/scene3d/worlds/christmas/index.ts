@@ -1,8 +1,9 @@
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { emitSceneEvent } from '../../../scene/events'
 import { seeded } from '../../../scene/util'
-import { SnowField, Sparks, TAU, TONE, disposeScene, glowSprite, gradientDome, starField } from '../../common'
-import type { FrameContext, Framing, ViewInfo, World, WorldEnv } from '../../stage'
+import { SnowField, Sparks, TAU, TONE, disposeScene, glowPoints, glowSprite, gradientDome, polar, starField, type GlowSpot } from '../../common'
+import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import {
   clumpTexture,
   flareTexture,
@@ -13,10 +14,16 @@ import {
   softDot,
   streakTexture,
 } from '../../textures'
+import { makeCampfire, makeDeer, makeGazebo, makeMailbox, makeSleigh, makeTrain } from './extras'
 import { giftWraps, makeCabin, makeGift, makeLamp, makeSnowman } from './props'
 import { Baubles, LIGHT_MODES, LightString, SnowClumps, Sprigs, beadGarland, growFir, treeStar, type Lighting } from './tree'
+import { VILLAGE, makeSanta, makeVillage } from './village'
 
 const TREE_HEIGHT = 4.4
+/** 玩具火车的轨道离树多远：在礼物外面、雪人里面 */
+const TRACK = 3.55
+/** 镜头绕树一圈的半径。会挡住视线的东西（小屋、别的树、树林）都摆在这个圈的外面 */
+const ORBIT = 12.5
 const TREE_RADIUS = 1.55
 const TREE_Y = 0.05
 const FOG_COLOR = 0x0a1826
@@ -166,9 +173,19 @@ function forest(map: THREE.Texture, lighting: Lighting, count: number): THREE.Me
   const tint = new Float32Array(count)
   for (let i = 0; i < count; i++) {
     const a = rng() * TAU
-    const r = 24 + rng() * rng() * 58
-    const x = Math.cos(a) * r
-    const z = Math.sin(a) * r
+    let r = 24 + rng() * rng() * 58
+    let x = Math.cos(a) * r
+    let z = Math.sin(a) * r
+    // 村子那一片不长树：落在空地里的挪到空地后面去
+    let off = (Math.atan2(x, z) - VILLAGE.at) % TAU
+    if (off > Math.PI) off -= TAU
+    else if (off < -Math.PI) off += TAU
+    if (Math.abs(off) < VILLAGE.half && r < VILLAGE.far) {
+      const out = (VILLAGE.far + 1 + rng() * 22) / r
+      r *= out
+      x *= out
+      z *= out
+    }
     tree.set([x, hill(x, z) - 0.2, z, 3.5 + rng() * 3.5 + r * 0.02], i * 4)
     tint[i] = rng()
   }
@@ -350,6 +367,8 @@ export default function createChristmas(env: WorldEnv): World {
     auroraCurtain(streaks, lighting.uTime, 260, 62, 70, north - 1.25, north + 1, 0.3, 0.3),
     auroraCurtain(streaks, lighting.uTime, 310, 100, 90, north - 0.6, north + 1.7, 2.1, 0.2),
     auroraCurtain(streaks, lighting.uTime, 230, 48, 56, north - 2.3, north - 0.25, 4.4, 0.26),
+    // 南边的天上也有一幅，转到哪边都不空
+    auroraCurtain(streaks, lighting.uTime, 280, 74, 76, -north - 1, -north + 0.9, 6.2, 0.22),
   )
 
   const mountainMap = mountainTexture()
@@ -412,16 +431,17 @@ export default function createChristmas(env: WorldEnv): World {
   // 四周几棵没装饰的、落满雪的树。都种在镜头绕行的圈子外面，免得转过去时挡住镜头
   const others: [number, number, number][] = [
     [6, -17, 5.4],
-    [13, -12, 5],
-    [-19, -9, 6.5],
+    [15.5, -8.5, 5],
+    [-20, -15, 6.5],
     [1, -19, 5.8],
-    [17, -5, 5.6],
-    [-17, 7, 5.2],
+    [20.5, -6, 5.6],
+    [-17.5, 7.5, 5.2],
     [18, 7, 5],
-    [8, 16, 5.2],
-    [-9, 16, 5.5],
+    [13.5, 11, 5.2],
+    [-12.5, 17.5, 5.5],
     [-2, -22, 6.2],
-    [-22, -2, 6],
+    [-22, -3, 6],
+    [-6.5, 17, 5.4],
   ]
   others.forEach(([x, z, height], i) => {
     const y = hill(x, z) - 0.1
@@ -508,6 +528,11 @@ export default function createChristmas(env: WorldEnv): World {
     [0.4, 1.95, 0.34, 0.24, 0.3, 0.2, 0],
     [-1.75, -0.2, 0.5, 0.36, 0.4, -0.9, 0],
     [-0.38, 1.56, 0.3, 0.22, 0.26, 0.5, 0.345],
+    // 转到树的背面也有
+    [0.7, -1.5, 0.46, 0.36, 0.42, 2.6, 0],
+    [-0.9, -1.3, 0.38, 0.5, 0.38, -2.2, 0],
+    [1.7, -0.6, 0.34, 0.26, 0.34, 1.9, 0],
+    [-1.75, -1, 0.44, 0.3, 0.36, 0.4, 0],
   ]
   for (const [x, z, w, h, d, turn, lift] of decor) placeGift(x, z, w, h, d, turn, lift, false)
   const capsuleSpots: [number, number, number][] = [
@@ -524,26 +549,108 @@ export default function createChristmas(env: WorldEnv): World {
 
   // ---------- 小屋、雪人、路灯 ----------
   const cabin = makeCabin(dot)
-  cabin.group.position.set(-10.3, hill(-10.3, -7) - 0.05, -7)
+  cabin.group.position.set(-12.6, hill(-12.6, -13) - 0.05, -13)
   cabin.group.rotation.y = 0.5
   scene.add(cabin.group)
-  shadow(-10.3, -7, 9, 7, 0.5)
+  shadow(-12.6, -13, 9, 7, 0.5)
 
   const snowman = makeSnowman()
-  snowman.group.position.set(-4.3, hill(-4.3, 2), 2)
+  snowman.group.position.set(-3.4, hill(-3.4, 3.2), 3.2)
   snowman.group.rotation.y = 0.4
   scene.add(snowman.group)
-  shadow(-4.3, 2, 1.9, 1.9, 0.45)
+  shadow(-3.4, 3.2, 1.9, 1.9, 0.45)
 
-  const lamp = makeLamp(dot)
-  lamp.position.set(-7.6, hill(-7.6, 0.4), 0.4)
-  scene.add(lamp)
-  shadow(-7.6, 0.4, 0.9, 0.9, 0.4)
+  // 路灯都立在镜头绕行的圈外：圈里的高东西会在某个角度正好挡在镜头和树之间
+  const lampSpots: [x: number, z: number, light: boolean][] = [
+    [-13, -8.3, true],
+    [15.3, 3.4, false],
+    [-2.2, 15.6, false],
+    [9.5, 12.5, false],
+  ]
+  for (const [x, z, light] of lampSpots) {
+    const lamp = makeLamp(dot, light)
+    lamp.position.set(x, hill(x, z), z)
+    scene.add(lamp)
+    shadow(x, z, 0.9, 0.9, 0.4)
+  }
+
+  // ---------- 树四周的小东西 ----------
+  const steady: GlowSpot[] = []
+  const twinkle: GlowSpot[] = []
+  const glowUniforms = { uTime: lighting.uTime, uScale: { value: 1 } }
+  /** 把一样东西摆到雪地上，朝向 turn */
+  const settle = (object: THREE.Object3D, x: number, z: number, turn: number, sink = 0.04) => {
+    object.position.set(x, hill(x, z) - sink, z)
+    object.rotation.y = turn
+    scene.add(object)
+  }
+
+  const train = makeTrain(TRACK, dot)
+  scene.add(train.group)
+
+  // 邮筒和雪人这样的高个子离树近一些：离镜头绕行的圈太近的话，镜头经过时会挡掉半个画面
+  const mailbox = makeMailbox(dot)
+  settle(mailbox, -5.6, 2, 0.5, 0)
+  shadow(-5.6, 2, 1.2, 1.2, 0.4)
+  const mailboxHint = mailbox.getObjectByName('hint') as THREE.Sprite
+
+  // 雪地里的一圈纸灯笼
+  const bagCount = 14
+  const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.2, 0.14), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 0.36, 0.08) }), bagCount)
+  const pools: THREE.BufferGeometry[] = []
+  for (let k = 0; k < bagCount; k++) {
+    const p = polar(((k + 0.5) / bagCount) * TAU, 5.9)
+    p.y = hill(p.x, p.z)
+    bags.setMatrixAt(k, new THREE.Matrix4().makeRotationY(k * 1.7).setPosition(p.x, p.y + 0.1, p.z))
+    pools.push(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2).translate(p.x, p.y + 0.03, p.z))
+    steady.push({ p: p.clone().setY(p.y + 0.12), color: 0xc8701e, size: 0.5 })
+  }
+  const bagLight = new THREE.Mesh(
+    mergeGeometries(pools),
+    new THREE.MeshBasicMaterial({ map: dot, color: new THREE.Color(0.2, 0.09, 0.03), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+  )
+  bagLight.renderOrder = 1
+  scene.add(bags, bagLight)
+
+  const gazebo = makeGazebo(dot, !env.low)
+  settle(gazebo.group, 11.6, -13.8, Math.atan2(-11.6, 13.8), 0.06)
+  gazebo.group.updateMatrixWorld()
+  for (const bulb of gazebo.bulbs) twinkle.push({ ...bulb, p: gazebo.group.localToWorld(bulb.p.clone()) })
+  shadow(11.6, -13.8, 7, 7, 0.4)
+
+  const sleigh = makeSleigh(dot, !env.low)
+  settle(sleigh.group, 16.9, 0.6, 1.4835 + Math.PI / 2, 0.02)
+  shadow(16.9, 0.6, 4, 6, 0.35)
+
+  const campfire = makeCampfire(dot, !env.low)
+  settle(campfire.group, -10.6, 12.6, 0.7)
+
+  // 雪人一家：两个小的，站在远一点的地方
+  const snowmen = [snowman]
+  const family: [x: number, z: number, size: number][] = [
+    [-15.9, 1.4, 0.72],
+    [-15, 2.5, 0.5],
+  ]
+  for (const [x, z, size] of family) {
+    const small = makeSnowman()
+    small.group.scale.setScalar(size)
+    settle(small.group, x, z, Math.atan2(-x, -z) + 0.3, 0)
+    shadow(x, z, 1.9 * size, 1.9 * size, 0.4)
+    snowmen.push(small)
+  }
+
+  settle(makeDeer(), -5.3, -19.8, 0.9, 0.05)
+  scene.add(makeVillage(hill, seeded(61), steady, twinkle))
+  scene.add(glowPoints(steady, dot, glowUniforms), glowPoints(twinkle, dot, glowUniforms, 0.6))
+
+  // 圣诞老人驾着雪橇从月亮前面飞过
+  const santa = makeSanta(dot, Math.atan2(moonAt.x, moonAt.z), Math.asin(moonAt.y / moonAt.length()))
+  scene.add(santa.plane)
 
   // ---------- 雪和火花 ----------
   const snow = new SnowField(env.low ? 2200 : 4200, new THREE.Vector3(28, 16, 28), dot)
   const flurry = new Sparks(500, dot, false)
-  const sparkle = new Sparks(400, dot, true)
+  const sparkle = new Sparks(1400, dot, true)
   scene.add(snow.points, flurry.points, sparkle.points)
 
   // 流星：一道拉长的光，偶尔划过，点一下夜空也会来一颗
@@ -591,10 +698,17 @@ export default function createChristmas(env: WorldEnv): World {
   star.userData.kind = 'star'
   hull.userData.kind = 'tree'
   cabin.group.userData.kind = 'cabin'
-  snowman.group.userData.kind = 'snowman'
   ground.userData.kind = 'ground'
   baubles.balls.userData.kind = 'bauble'
-  const pickable: THREE.Object3D[] = [baubles.balls, star, hull, cabin.group, snowman.group, ground]
+  train.group.userData.kind = 'train'
+  mailbox.userData.kind = 'mailbox'
+  sleigh.group.userData.kind = 'sleigh'
+  campfire.group.userData.kind = 'fire'
+  const pickable: THREE.Object3D[] = [baubles.balls, star, hull, cabin.group, ground, train.group, mailbox, sleigh.group, campfire.group]
+  for (const each of snowmen) {
+    each.group.userData.kind = 'snowman'
+    pickable.push(each.group)
+  }
   const markGift = (gift: Gift) => {
     gift.group.userData.kind = 'gift'
     pickable.push(gift.group)
@@ -607,34 +721,9 @@ export default function createChristmas(env: WorldEnv): World {
     bloom: { strength: 0.42, radius: 0.6, threshold: 1 },
 
     frame(view: ViewInfo): Framing {
-      const { width: w, height: h, floor } = view
-      // 树连同树顶的星和树下的礼物，大致占这么宽、这么高（从最前面的礼物到星尖）
-      const boxW = 3.9
-      const boxH = 5.25
-      // 两种摆法：放在文字右边，或放在文字下面。哪种能让树更大就用哪种
-      const beside = Math.min(((w - view.contentRight) * 0.96) / boxW, (floor - h * 0.08) / boxH)
-      const below = Math.min((w * 0.9) / boxW, (floor - view.contentBottom - 6) / boxH)
-      const side = beside >= below
-      const fov = side ? 36 : 50
-      const spread = 2 * Math.tan(THREE.MathUtils.degToRad(fov) / 2)
-      const distance = THREE.MathUtils.clamp(h / (spread * Math.max(beside, below, 1)), 9.5, 40)
-      const pxPerUnit = h / (spread * distance)
-      const lookY = 2.4
-      const centerX = side ? (view.contentRight + w * 0.985) / 2 : w * 0.56
-      // 注视点在树的半腰；它下面是 2.4 个单位的树，再加上摆在树前、看起来更低的礼物
-      const centerY = floor - 2.85 * pxPerUnit
-      return {
-        fov,
-        pivot: new THREE.Vector3(0, 0, 0),
-        eye: new THREE.Vector3(0, 1.7, distance),
-        look: new THREE.Vector3(0, lookY, 0),
-        shiftX: (centerX - w / 2) / w,
-        shiftY: (centerY - h / 2) / h,
-        // 竖屏时镜头绕到右前方，小屋才落在树的左后方、进得了画面
-        azimuth: side ? 0 : 0.75,
-        // 只让转到两侧，转不到小屋背后
-        range: 1.1,
-      }
+      // 树连同星尖和树下的礼物：宽 3.9，注视点在半腰，往上 2.6、往下 2.85。
+      // 竖屏时镜头先绕到右前方，小屋才落在树的左后方、进得了画面
+      return frameHero(view, { width: 3.9, up: 2.6, down: 2.85, lookY: 2.4, eyeY: 1.7, orbit: ORBIT, tallAzimuth: 0.55 })
     },
 
     update(dt: number, t: number, ctx: FrameContext) {
@@ -651,10 +740,20 @@ export default function createChristmas(env: WorldEnv): World {
 
       lights.update(dt, t, ctx.pointScale, lighting.uWarm.value)
       treeLight.intensity = 5 * (0.45 + lighting.uWarm.value.r)
+      // 照亮挂饰和礼物的两盏灯跟着镜头转，转到树的哪一面都是亮的
+      const facing = Math.atan2(ctx.camera.position.x, ctx.camera.position.z) + 0.36
+      treeLight.position.set(Math.sin(facing) * 1.4, 1.1, Math.cos(facing) * 1.4)
+      fillLight.position.set(Math.sin(facing) * 3.4, 2.8, Math.cos(facing) * 3.4)
       baubles.update(dt, t, ctx.wind)
       clumps.update(dt)
       cabin.update(dt, t, ctx.wind)
-      snowman.update(dt, t)
+      for (const each of snowmen) each.update(dt, t)
+      glowUniforms.uScale.value = ctx.pointScale
+      train.update(dt, flurry)
+      sleigh.update(dt)
+      campfire.update(dt, t, sparkle)
+      santa.update(dt, t, sparkle)
+      mailboxHint.material.opacity = 0.55 + 0.45 * Math.sin(t * 2.6)
 
       const pulse = 0.8 + 0.2 * Math.sin(t * 2.2)
       starGlow.scale.setScalar(1.3 * pulse)
@@ -693,6 +792,12 @@ export default function createChristmas(env: WorldEnv): World {
     tap(ray: THREE.Raycaster) {
       const hit = ray.intersectObjects(pickable, true)[0]
       const found = hit ? kindOf(hit.object) : null
+      // 点到天上的圣诞老人
+      if ((!found || found.kind === 'ground') && ray.intersectObject(santa.plane, false).length) {
+        santa.wave()
+        emitSceneEvent({ type: 'notice', text: 'Ho ho ho——圣诞老人朝你挥了挥手' })
+        return
+      }
       if (!hit || !found || found.kind === 'ground') {
         // 点在夜空或空地上：撒一把雪，天上划过一颗流星
         const at = ray.ray.at(hit ? Math.min(hit.distance, 9) : 9, scratch)
@@ -722,10 +827,25 @@ export default function createChristmas(env: WorldEnv): World {
           if (gift.capsule) emitSceneEvent({ type: 'capsule' })
         }
       } else if (found.kind === 'snowman') {
-        snowman.poke()
-        puff(scratch.copy(snowman.group.position).setY(1.8), 14, 1.2)
+        const poked = snowmen.find((each) => each.group === found.root)
+        if (poked) {
+          poked.poke()
+          puff(scratch.copy(poked.group.position).setY(poked.group.position.y + 1.8 * poked.group.scale.y), 14, 1.2)
+        }
       } else if (found.kind === 'cabin') {
         cabin.toggle()
+      } else if (found.kind === 'train') {
+        train.whistle()
+        emitSceneEvent({ type: 'notice', text: '呜——小火车加速了' })
+      } else if (found.kind === 'mailbox') {
+        burst(scratch.copy(mailbox.position).setY(mailbox.position.y + 1.3), 16, 1.6)
+        emitSceneEvent({ type: 'compose' })
+      } else if (found.kind === 'sleigh') {
+        sleigh.jingle()
+        burst(scratch.copy(sleigh.group.position).setY(sleigh.group.position.y + 1.2), 14, 1.8)
+        emitSceneEvent({ type: 'notice', text: '叮铃铃——驯鹿等不及要出发了' })
+      } else if (found.kind === 'fire') {
+        campfire.stoke()
       }
     },
 
