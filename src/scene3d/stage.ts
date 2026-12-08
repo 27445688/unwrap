@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { now } from '../lib/clock'
 import type { HolidayId } from '../lib/holidays'
 import type { SceneInput } from '../scene/input'
 import { WORLD_LOADERS } from './loaders'
@@ -78,6 +79,10 @@ export interface FrameContext {
   /** 世界里 1 个单位在距离 1 处占多少像素，用来换算粒子大小 */
   pointScale: number
   pixelRatio: number
+  /** 离这个节日的零点还有几秒（带小数）。只在最后十秒里有值，场景这时候屏住呼吸；其余时间是 null */
+  countdown: number | null
+  /** 今天就是这个节日：场景比平时热闹 */
+  party: boolean
 }
 
 /** 一个节日的三维世界 */
@@ -88,6 +93,8 @@ export interface World {
   frame(view: ViewInfo): Framing
   update(dt: number, t: number, ctx: FrameContext): void
   tap(ray: THREE.Raycaster): void
+  /** 零点到了（或者访客想再看一遍）：放一遍终场 */
+  finale(): void
   /** 树下属于用户的礼物（胶囊）个数 */
   setGifts?(count: number): void
   dispose(): void
@@ -104,6 +111,9 @@ const FADE_MS = 420
 const MAX_SPIN = 2.2
 /** 没人碰的时候镜头自己绕着主角走的速度：一圈七八分钟 */
 const AUTO_ORBIT = 0.014
+/** 放终场的时候镜头绕得快一些，把四周的热闹都扫一遍。不能太快：拼出来的字要在天上停两三秒，转快了会漂出画面 */
+const FINALE_ORBIT = 0.028
+const FINALE_SECONDS = 46
 
 export class Stage3D implements SceneInput {
   private canvas: HTMLCanvasElement
@@ -137,6 +147,15 @@ export class Stage3D implements SceneInput {
   private dragAt = 0
   /** 距离上一次拖动或点击过了多久（秒） */
   private idle = 0
+  // 当前节日的起止时间，和终场的状态
+  private startMs = Infinity
+  private endMs = Infinity
+  private finaleLeft = 0
+  private finalePending = false
+  /** 此刻实际用的视角和画面偏移。首屏文字的占位变了（比如零点一到换成了祝福语），它慢慢追上新的取景，不跳 */
+  private shown: { fov: number; shiftX: number; shiftY: number; width: number; height: number } | null = null
+  /** 当前的世界是什么时候换上来的（舞台时间） */
+  private shownAt = 0
   // 指针位置（-1..1）带来的轻微视差，和横向移动带来的风
   private pointer = new THREE.Vector2()
   private parallax = new THREE.Vector2()
@@ -199,7 +218,15 @@ export class Stage3D implements SceneInput {
       const module = await load()
       // 等待期间可能已经销毁，或者别处已经建好了
       if (this.destroyed) return
-      world = this.worlds.get(id) ?? module.default({ renderer: this.renderer, low: this.low })
+      world = this.worlds.get(id)
+      if (!world) {
+        world = module.default({ renderer: this.renderer, low: this.low })
+        // 把这个世界里所有材质的着色器先编译好，包括此刻藏着的东西（空投的礼物、零点才出场的金龙）：
+        // 不然它们第一次露面的那一帧会卡一下。要在合成器的渲染目标上编译，编出来的才是实际用的那一版
+        this.renderer.setRenderTarget(this.composer.readBuffer)
+        this.renderer.compile(world.scene, this.camera)
+        this.renderer.setRenderTarget(null)
+      }
       this.worlds.set(id, world)
     }
     if (this.wanted !== id || this.world === world) return
@@ -218,6 +245,9 @@ export class Stage3D implements SceneInput {
     this.turn = 0
     this.spin = 0
     this.idle = 0
+    this.finaleLeft = 0
+    this.shown = null
+    this.shownAt = this.t
     this.stale = true
     this.last = 0
     this.schedule()
@@ -239,6 +269,19 @@ export class Stage3D implements SceneInput {
   setGifts(count: number) {
     this.gifts = count
     this.world?.setGifts?.(count)
+  }
+
+  /** 当前节日从什么时候到什么时候（毫秒时间戳）。场景据此知道离零点还有多久、今天是不是节日 */
+  setSchedule(startMs: number, endMs: number) {
+    this.startMs = startMs
+    this.endMs = endMs
+  }
+
+  /** 让当前的世界放一遍终场。先记着，等世界建好、画过一帧（知道镜头在哪了）再放 */
+  celebrate() {
+    if (!this.animated) return
+    this.finalePending = true
+    this.schedule()
   }
 
   tap(x: number, y: number) {
@@ -308,11 +351,28 @@ export class Stage3D implements SceneInput {
     if (!this.dragging) {
       this.idle += dt
       // 松手后先靠惯性转一会儿；几秒没人碰，镜头就自己绕着主角慢慢走，四周的景物轮流转到眼前
-      this.turn += (this.spin + AUTO_ORBIT * THREE.MathUtils.smoothstep(this.idle, 3, 8)) * dt
+      const orbit = this.finaleLeft > 0 ? FINALE_ORBIT * Math.min(1, this.finaleLeft / 6) : AUTO_ORBIT
+      this.turn += (this.spin + orbit * THREE.MathUtils.smoothstep(this.idle, this.finaleLeft > 0 ? 1.5 : 3, this.finaleLeft > 0 ? 4 : 8)) * dt
       this.spin *= Math.exp(-2.6 * dt)
     }
+    this.finaleLeft = Math.max(0, this.finaleLeft - dt)
     this.parallax.lerp(this.pointer, Math.min(1, dt * 3))
     this.wind *= Math.exp(-dt * 1.8)
+
+    // 取景变了：视角和画面偏移慢慢追过去
+    const shown = this.shown
+    if (shown && (shown.fov !== framing.fov || shown.shiftX !== framing.shiftX || shown.shiftY !== framing.shiftY)) {
+      const k = 1 - Math.exp(-dt * 3.2)
+      shown.fov += (framing.fov - shown.fov) * k
+      shown.shiftX += (framing.shiftX - shown.shiftX) * k
+      shown.shiftY += (framing.shiftY - shown.shiftY) * k
+      if (Math.abs(shown.fov - framing.fov) < 0.01 && Math.abs(shown.shiftX - framing.shiftX) < 0.0005 && Math.abs(shown.shiftY - framing.shiftY) < 0.0005) {
+        shown.fov = framing.fov
+        shown.shiftX = framing.shiftX
+        shown.shiftY = framing.shiftY
+      }
+      this.applyShown()
+    }
 
     const azimuth = framing.azimuth + this.turn + this.parallax.x * 0.03
     const cos = Math.cos(azimuth)
@@ -326,13 +386,23 @@ export class Stage3D implements SceneInput {
     this.camera.lookAt(pivot.x + look.x * cos + look.z * sin, pivot.y + look.y, pivot.z - look.x * sin + look.z * cos)
 
     const pixelRatio = this.renderer.getPixelRatio()
+    const clock = now()
+    const left = (this.startMs - clock) / 1000
     world.update(dt, this.t, {
       camera: this.camera,
       quiet: this.quiet,
       wind: this.wind,
       pointScale: (this.height * pixelRatio) / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)),
       pixelRatio,
+      countdown: left > 0 && left <= 10 ? left : null,
+      party: clock >= this.startMs && clock < this.endMs,
     })
+    if (this.finalePending) {
+      this.finalePending = false
+      world.finale()
+      this.finaleLeft = FINALE_SECONDS
+      this.idle = Math.max(this.idle, 1.5)
+    }
     if (this.useBloom) this.composer.render()
     else this.renderer.render(world.scene, this.camera)
 
@@ -383,11 +453,21 @@ export class Stage3D implements SceneInput {
       floor: this.content?.floor ?? h * 0.93,
     })
     this.framing = framing
-    this.camera.fov = framing.fov
-    this.camera.aspect = w / h
-    this.camera.setViewOffset(w, h, -framing.shiftX * w, -framing.shiftY * h, w, h)
-    this.camera.updateProjectionMatrix()
+    // 刚换了世界、窗口大小变了、或者不放动画：直接到位。否则留给 loop 慢慢追
+    if (!this.shown || this.shown.width !== w || this.shown.height !== h || !this.animated || this.t - this.shownAt < 0.6) {
+      this.shown = { fov: framing.fov, shiftX: framing.shiftX, shiftY: framing.shiftY, width: w, height: h }
+    }
+    this.applyShown()
     this.stale = false
+  }
+
+  private applyShown() {
+    const shown = this.shown
+    if (!shown) return
+    this.camera.fov = shown.fov
+    this.camera.aspect = shown.width / shown.height
+    this.camera.setViewOffset(shown.width, shown.height, -shown.shiftX * shown.width, -shown.shiftY * shown.height, shown.width, shown.height)
+    this.camera.updateProjectionMatrix()
   }
 
   private onVisibility = () => {

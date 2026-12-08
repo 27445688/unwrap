@@ -2,9 +2,34 @@ import { useId } from 'react'
 import type { HolidayId } from '../lib/holidays'
 
 // 三个节日的胶囊图形。静止时就是封好的样子；
-// data-part 标出的部件（note 纸条、lid 盖子、lid-back 翻开的封口、seal 封口装饰）供封存动画使用。
+// data-part 标出的部件（note 纸条、lid 盖子、lid-back 翻开的封口、seal 封口装饰、rays 拆开时透出来的光）
+// 供封存动画和拆封动画使用。
 
 const SHADOW = 'rgba(0, 0, 0, 0.35)'
+
+/** 拆开的一瞬间从封口里透出来的光：一圈细长的光芒，平时看不见 */
+function Rays({ x, y }: { x: number; y: number }) {
+  const id = useId()
+  return (
+    <g data-part="rays" opacity="0" style={{ transformOrigin: `${x}px ${y}px` }}>
+      <defs>
+        <radialGradient id={`${id}ray`} gradientUnits="userSpaceOnUse" cx={x} cy={y} r="130">
+          <stop offset="0" stopColor="#FFF6D6" stopOpacity="0.95" />
+          <stop offset="0.45" stopColor="#F3CF7A" stopOpacity="0.5" />
+          <stop offset="1" stopColor="#E9C46A" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      {Array.from({ length: 12 }, (_, k) => {
+        const a = (k / 12) * Math.PI * 2
+        const half = k % 2 ? 0.07 : 0.12
+        const reach = k % 2 ? 96 : 128
+        const edge = (side: number) => `${x + Math.cos(a + side * half) * reach} ${y + Math.sin(a + side * half) * reach}`
+        return <path key={k} d={`M${x} ${y}L${edge(-1)}L${edge(1)}Z`} fill={`url(#${id}ray)`} />
+      })}
+      <circle cx={x} cy={y} r="46" fill={`url(#${id}ray)`} />
+    </g>
+  )
+}
 
 function Note({ x, y, width, height }: { x: number; y: number; width: number; height: number }) {
   const left = x + 10
@@ -25,7 +50,7 @@ function Note({ x, y, width, height }: { x: number; y: number; width: number; he
 function GiftBox({ className }: { className?: string }) {
   const id = useId()
   return (
-    <svg viewBox="0 0 200 200" className={className} aria-hidden="true">
+    <svg viewBox="0 0 200 200" className={className} overflow="visible" aria-hidden="true">
       <defs>
         <linearGradient id={`${id}box`} x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor="#E0475A" />
@@ -41,6 +66,7 @@ function GiftBox({ className }: { className?: string }) {
         </linearGradient>
       </defs>
       <ellipse cx="100" cy="178" rx="60" ry="7" fill={SHADOW} />
+      <Rays x={100} y={98} />
       <Note x={68} y={106} width={64} height={48} />
       <rect x="46" y="96" width="108" height="78" rx="7" fill={`url(#${id}box)`} />
       <rect x="90" y="96" width="20" height="78" fill={`url(#${id}gold)`} />
@@ -61,7 +87,7 @@ function Envelope({ className }: { className?: string }) {
   const id = useId()
   const flap = 'M36 80L100 132L164 80Z'
   return (
-    <svg viewBox="0 0 200 200" className={className} aria-hidden="true">
+    <svg viewBox="0 0 200 200" className={className} overflow="visible" aria-hidden="true">
       <defs>
         <linearGradient id={`${id}paper`} x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor="#F8EFDB" />
@@ -73,6 +99,7 @@ function Envelope({ className }: { className?: string }) {
         </radialGradient>
       </defs>
       <ellipse cx="100" cy="178" rx="66" ry="7" fill={SHADOW} />
+      <Rays x={100} y={84} />
       <path data-part="lid-back" d={flap} fill="#D9C79E" opacity="0" />
       <Note x={58} y={96} width={84} height={58} />
       <rect x="34" y="78" width="132" height="90" rx="8" fill={`url(#${id}paper)`} />
@@ -91,7 +118,7 @@ function RedPacket({ className }: { className?: string }) {
   const id = useId()
   const flap = 'M58 46Q58 40 64 40H136Q142 40 142 46V52Q100 104 58 52Z'
   return (
-    <svg viewBox="0 0 200 200" className={className} aria-hidden="true">
+    <svg viewBox="0 0 200 200" className={className} overflow="visible" aria-hidden="true">
       <defs>
         <linearGradient id={`${id}red`} x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor="#F0503E" />
@@ -103,6 +130,7 @@ function RedPacket({ className }: { className?: string }) {
         </linearGradient>
       </defs>
       <ellipse cx="100" cy="180" rx="50" ry="7" fill={SHADOW} />
+      <Rays x={100} y={50} />
       <path data-part="lid-back" d={flap} fill="#9E1016" opacity="0" />
       <Note x={72} y={74} width={56} height={80} />
       <rect x="58" y="40" width="84" height="132" rx="10" fill={`url(#${id}red)`} />

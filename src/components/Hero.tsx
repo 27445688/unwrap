@@ -1,13 +1,16 @@
-import { ChevronDown, PenLine } from 'lucide-react'
+import { ChevronDown, Gift, PenLine, Sparkles } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState, type Ref } from 'react'
+import type { Capsule } from '../data/types'
 import { useNow } from '../lib/clock'
-import { phaseOf, type Holiday, type HolidayId } from '../lib/holidays'
+import { HOLIDAYS, phaseOf, type Holiday, type HolidayId } from '../lib/holidays'
+import { useOpened } from '../lib/opened'
+import { openableCount } from '../lib/zero'
 import { sceneInput } from '../scene/input'
 import { Countdown } from './Countdown'
 import { HolidaySwitcher } from './HolidaySwitcher'
 
 const HINTS: Record<HolidayId, string> = {
-  christmas: '拖动绕树一圈，点点小火车、邮筒、雪人和礼物',
+  christmas: '拖动绕树一圈，点点圣诞老人、小火车、邮筒和礼物',
   newyear: '拖动绕钟楼一圈，点夜空放烟花，点钟楼和摩天轮',
   spring: '拖动绕塔一圈，点夜空、水面、鞭炮和龙灯试试',
 }
@@ -15,19 +18,29 @@ const HINTS: Record<HolidayId, string> = {
 export function Hero({
   ref,
   holiday,
+  capsules,
   onSelect,
   onCompose,
+  onReplay,
   onLayout,
 }: {
   ref: Ref<HTMLElement>
   holiday: Holiday
+  /** 当前账号的胶囊：节日当天要告诉他有几个可以拆了 */
+  capsules: Capsule[]
   onSelect: (id: HolidayId) => void
-  onCompose: () => void
+  /** 写一句：封起来（private），或者贴到墙上（public） */
+  onCompose: (mode: 'private' | 'public') => void
+  /** 再放一遍零点的庆祝 */
+  onReplay: () => void
   /** 文字占到哪里了、场景主体的脚最低能落到哪里：场景要把树摆在文字挡不住的地方 */
   onLayout: (right: number, bottom: number, floor: number) => void
 }) {
   const nowMs = useNow()
   const phase = phaseOf(holiday, nowMs)
+  const openable = openableCount(capsules, holiday.id, nowMs, useOpened())
+  // 胶囊只能封到还没到的节日。最后一个节日也到了以后，就只能往墙上贴了
+  const canSeal = HOLIDAYS.some((h) => phaseOf(h, nowMs) === 'upcoming')
   const [tapped, setTapped] = useState(false)
   // 一次按下：原地松手算点击，横向拖动算转场景。
   // 竖向滑动时浏览器会接管成滚动并发来 pointercancel，两样都不算
@@ -98,7 +111,7 @@ export function Hero({
         }
       }}
     >
-      <div ref={content} className="relative flex w-full max-w-2xl flex-col items-center">
+      <div ref={content} className="hero-content relative flex w-full max-w-2xl flex-col items-center">
         <HolidaySwitcher value={holiday.id} nowMs={nowMs} onChange={onSelect} />
 
         {phase === 'upcoming' && (
@@ -121,7 +134,13 @@ export function Hero({
             <h1 className="font-display text-gold-gradient gold-glow mt-[clamp(28px,6svh,48px)] text-[clamp(56px,16vw,128px)] leading-tight">
               {holiday.greeting}
             </h1>
-            <p className="mt-4 text-ink-muted">今天是{holiday.name}，封存到今天的胶囊可以拆了</p>
+            <p className="hero-note mt-3 text-ink-muted">
+              {openable > 0 ? `今天是${holiday.name}，你有 ${openable} 个胶囊可以拆了` : `今天是${holiday.name}，封存到今天的胶囊可以拆了`}
+            </p>
+            <button type="button" className="btn-ghost mt-4" onClick={onReplay}>
+              <Sparkles size={16} aria-hidden="true" />
+              重放零点的庆祝
+            </button>
           </>
         )}
         {phase === 'past' && (
@@ -136,12 +155,24 @@ export function Hero({
       {/* 手机上主按钮浮在屏幕底部，拇指够得着，中间整块留给场景 */}
       <div
         ref={actions}
-        className="relative flex flex-col items-center max-sm:absolute max-sm:inset-x-0 max-sm:top-[calc(100svh-108px)]"
+        className="hero-actions relative flex flex-col items-center max-sm:absolute max-sm:inset-x-0 max-sm:top-[calc(100svh-108px)]"
       >
-        <button type="button" className="btn-primary mt-[clamp(16px,3.6svh,32px)] max-sm:mt-0" onClick={onCompose}>
-          <PenLine size={18} aria-hidden="true" />
-          写一句，封起来
-        </button>
+        {phase === 'today' && openable > 0 ? (
+          // 节日当天有胶囊可拆：主按钮带他去拆
+          <a href="#capsules" className="btn-primary mt-[clamp(16px,3.6svh,32px)] max-sm:mt-0">
+            <Gift size={18} aria-hidden="true" />
+            拆开我的胶囊
+          </a>
+        ) : (
+          <button
+            type="button"
+            className="btn-primary mt-[clamp(16px,3.6svh,32px)] max-sm:mt-0"
+            onClick={() => onCompose(canSeal ? 'private' : 'public')}
+          >
+            <PenLine size={18} aria-hidden="true" />
+            {canSeal ? '写一句，封起来' : '写一句，贴到墙上'}
+          </button>
+        )}
         <a
           href="#wall"
           className="hero-note mt-1 inline-flex min-h-11 items-center gap-1 px-3 text-sm text-ink-muted transition-colors hover:text-ink max-sm:hidden"

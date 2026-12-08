@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AdminPanel } from './components/AdminPanel'
 import { AuthDialog } from './components/AuthDialog'
 import { Capsules } from './components/Capsules'
@@ -7,16 +7,20 @@ import { FxOverlay } from './components/FxOverlay'
 import { Hero } from './components/Hero'
 import { TopBar } from './components/TopBar'
 import { Wall } from './components/Wall'
+import { ZeroMoment } from './components/ZeroMoment'
 import { Toaster } from './components/ui/Toaster'
 import { listCapsules } from './data/api'
 import type { Capsule, Message } from './data/types'
-import { now } from './lib/clock'
+import { now, settleClock } from './lib/clock'
 import { messageOf } from './lib/errors'
 import { currentHoliday, holidayOf, phaseOf, type HolidayId } from './lib/holidays'
 import { loadSession, useSession } from './lib/session'
 import { toast } from './lib/toast'
 import { onSceneEvent } from './scene/events'
 import { SceneStage, type ContentBox } from './scene/SceneStage'
+
+// 开发时的“拨时间”面板。生产构建里这个条件是 false，面板的代码不会被打包进去
+const TimeDial = import.meta.env.DEV ? lazy(() => import('./dev/TimeDial')) : null
 
 export default function App() {
   const [holidayId, setHolidayId] = useState<HolidayId>(() => currentHoliday(now()).id)
@@ -30,6 +34,7 @@ export default function App() {
   const [heroVisible, setHeroVisible] = useState(true)
   const { user, asking } = useSession()
   const [heroBox, setHeroBox] = useState<ContentBox | null>(null)
+  const [replay, setReplay] = useState(0)
   const hero = useRef<HTMLElement>(null)
 
   // 配色跟着节日走（见 index.css 里的 data-holiday）
@@ -45,8 +50,18 @@ export default function App() {
     return () => observer.disconnect()
   }, [])
 
+  // 访客自己切过节日没有。没切过的话，和服务器对完表再按准确的时间选一次默认的节日：
+  // 第一次渲染用的是访客设备上的钟，可能不准
+  const picked = useRef(false)
   useEffect(() => {
-    loadSession().catch((error: unknown) => toast(messageOf(error)))
+    loadSession()
+      .catch((error: unknown) => {
+        settleClock()
+        toast(messageOf(error))
+      })
+      .finally(() => {
+        if (!picked.current) setHolidayId(currentHoliday(now()).id)
+      })
   }, [])
 
   // 登录、退出、换账号后，胶囊列表跟着换
@@ -104,8 +119,13 @@ export default function App() {
           <Hero
             ref={hero}
             holiday={holiday}
-            onSelect={setHolidayId}
-            onCompose={() => setCompose('private')}
+            capsules={capsules}
+            onSelect={(id) => {
+              picked.current = true
+              setHolidayId(id)
+            }}
+            onCompose={setCompose}
+            onReplay={() => setReplay((n) => n + 1)}
             onLayout={(right, bottom, floor) =>
               setHeroBox((box) =>
                 box && box.right === right && box.bottom === bottom && box.floor === floor ? box : { right, bottom, floor },
@@ -142,8 +162,10 @@ export default function App() {
         />
       )}
       {asking && <AuthDialog />}
+      <ZeroMoment holidayId={holidayId} capsules={capsules} replay={replay} onSwitch={setHolidayId} />
       <FxOverlay />
       <Toaster />
+      {TimeDial && <TimeDial />}
     </>
   )
 }

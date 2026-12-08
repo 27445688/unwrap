@@ -2,7 +2,8 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { emitSceneEvent } from '../../../scene/events'
 import { seeded } from '../../../scene/util'
-import { SnowField, Sparks, TAU, TONE, disposeScene, glowPoints, glowSprite, gradientDome, polar, starField, type GlowSpot } from '../../common'
+import { Cues, SnowField, Sparks, TAU, TONE, disposeScene, glowPoints, glowSprite, gradientDome, polar, shapeDots, starField, type GlowSpot } from '../../common'
+import { Fireworks3D } from '../../fireworks'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import {
   clumpTexture,
@@ -14,10 +15,11 @@ import {
   softDot,
   streakTexture,
 } from '../../textures'
-import { makeCampfire, makeDeer, makeGazebo, makeMailbox, makeSleigh, makeTrain } from './extras'
+import { makeCampfire, makeDeer, makeGazebo, makeMailbox, makeNorthPole, makeTrain } from './extras'
 import { giftWraps, makeCabin, makeGift, makeLamp, makeSnowman } from './props'
+import { makeSantaTeam } from './santa'
 import { Baubles, LIGHT_MODES, LightString, SnowClumps, Sprigs, beadGarland, growFir, treeStar, type Lighting } from './tree'
-import { VILLAGE, makeSanta, makeVillage } from './village'
+import { VILLAGE, makeVillage } from './village'
 
 const TREE_HEIGHT = 4.4
 /** 玩具火车的轨道离树多远：在礼物外面、雪人里面 */
@@ -322,7 +324,8 @@ export default function createChristmas(env: WorldEnv): World {
   const dot = softDot()
 
   // ---------- 光 ----------
-  scene.add(new THREE.HemisphereLight(0x35507a, 0x1a2330, 0.32))
+  const skyLight = new THREE.HemisphereLight(0x35507a, 0x1a2330, 0.32)
+  scene.add(skyLight)
   const moonLight = new THREE.DirectionalLight(0x9db8e8, 0.5)
   moonLight.position.copy(lighting.uMoonDir.value).multiplyScalar(40)
   scene.add(moonLight)
@@ -363,13 +366,17 @@ export default function createChristmas(env: WorldEnv): World {
 
   const streaks = streakTexture()
   const north = -Math.PI / 2
-  scene.add(
+  const auroras = [
     auroraCurtain(streaks, lighting.uTime, 260, 62, 70, north - 1.25, north + 1, 0.3, 0.3),
     auroraCurtain(streaks, lighting.uTime, 310, 100, 90, north - 0.6, north + 1.7, 2.1, 0.2),
     auroraCurtain(streaks, lighting.uTime, 230, 48, 56, north - 2.3, north - 0.25, 4.4, 0.26),
     // 南边的天上也有一幅，转到哪边都不空
     auroraCurtain(streaks, lighting.uTime, 280, 74, 76, -north - 1, -north + 0.9, 6.2, 0.22),
-  )
+  ].map((mesh) => {
+    const intensity = (mesh.material as THREE.ShaderMaterial).uniforms.uIntensity
+    return { mesh, intensity, base: intensity.value as number }
+  })
+  scene.add(...auroras.map((aurora) => aurora.mesh))
 
   const mountainMap = mountainTexture()
   mountainMap.repeat.x = 2
@@ -533,6 +540,10 @@ export default function createChristmas(env: WorldEnv): World {
     [-0.9, -1.3, 0.38, 0.5, 0.38, -2.2, 0],
     [1.7, -0.6, 0.34, 0.26, 0.34, 1.9, 0],
     [-1.75, -1, 0.44, 0.3, 0.36, 0.4, 0],
+    // 北极点路标脚下堆着的几个
+    [15.8, 1.7, 0.56, 0.44, 0.5, 0.6, 0],
+    [17.3, 1.9, 0.42, 0.52, 0.42, -0.4, 0],
+    [16.1, -0.4, 0.38, 0.3, 0.38, 1.2, 0],
   ]
   for (const [x, z, w, h, d, turn, lift] of decor) placeGift(x, z, w, h, d, turn, lift, false)
   const capsuleSpots: [number, number, number][] = [
@@ -618,9 +629,9 @@ export default function createChristmas(env: WorldEnv): World {
   for (const bulb of gazebo.bulbs) twinkle.push({ ...bulb, p: gazebo.group.localToWorld(bulb.p.clone()) })
   shadow(11.6, -13.8, 7, 7, 0.4)
 
-  const sleigh = makeSleigh(dot, !env.low)
-  settle(sleigh.group, 16.9, 0.6, 1.4835 + Math.PI / 2, 0.02)
-  shadow(16.9, 0.6, 4, 6, 0.35)
+  const pole = makeNorthPole(dot)
+  settle(pole, 16.6, 0.8, Math.atan2(-16.6, -0.8), 0.02)
+  shadow(16.6, 0.8, 1.6, 1.6, 0.4)
 
   const campfire = makeCampfire(dot, !env.low)
   settle(campfire.group, -10.6, 12.6, 0.7)
@@ -643,9 +654,9 @@ export default function createChristmas(env: WorldEnv): World {
   scene.add(makeVillage(hill, seeded(61), steady, twinkle))
   scene.add(glowPoints(steady, dot, glowUniforms), glowPoints(twinkle, dot, glowUniforms, 0.6))
 
-  // 圣诞老人驾着雪橇从月亮前面飞过
-  const santa = makeSanta(dot, Math.atan2(moonAt.x, moonAt.z), Math.asin(moonAt.y / moonAt.length()))
-  scene.add(santa.plane)
+  // 圣诞老人驾着九头驯鹿拉的雪橇绕着林子飞
+  const santa = makeSantaTeam(dot, env.low, { angle: Math.atan2(moonAt.x, moonAt.z), elevation: Math.asin(moonAt.y / moonAt.length()) })
+  scene.add(santa.group, ...santa.drops)
 
   // ---------- 雪和火花 ----------
   const snow = new SnowField(env.low ? 2200 : 4200, new THREE.Vector3(28, 16, 28), dot)
@@ -653,24 +664,40 @@ export default function createChristmas(env: WorldEnv): World {
   const sparkle = new Sparks(1400, dot, true)
   scene.add(snow.points, flurry.points, sparkle.points)
 
-  // 流星：一道拉长的光，偶尔划过，点一下夜空也会来一颗
-  const meteor = glowSprite(dot, 0xdfe8ff, 2.2, 1)
-  meteor.scale.set(34, 1.3, 1)
-  meteor.visible = false
-  meteor.renderOrder = -5
-  scene.add(meteor)
-  const meteorVelocity = new THREE.Vector3()
-  let meteorLife = 0
+  // 流星：一道拉长的光，偶尔划过，点一下夜空也会来一颗。零点时是一场流星雨
+  const meteors = Array.from({ length: env.low ? 4 : 7 }, () => {
+    const sprite = glowSprite(dot, 0xdfe8ff, 2.2, 1)
+    sprite.scale.set(34, 1.3, 1)
+    sprite.visible = false
+    sprite.renderOrder = -5
+    scene.add(sprite)
+    return { sprite, velocity: new THREE.Vector3(), life: 0 }
+  })
   let meteorIn = 6
   const fireMeteor = (camera: THREE.PerspectiveCamera, from: THREE.Vector3) => {
+    const meteor = meteors.find((each) => !each.sprite.visible)
+    if (!meteor) return
     const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
     const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1)
-    meteor.position.copy(from)
-    meteorVelocity.copy(right).multiplyScalar(150).addScaledVector(up, -62)
-    meteor.material.rotation = -Math.atan2(62, 150)
-    meteor.visible = true
-    meteorLife = 0.9
+    meteor.sprite.position.copy(from)
+    meteor.velocity.copy(right).multiplyScalar(150).addScaledVector(up, -62)
+    meteor.sprite.material.rotation = -Math.atan2(62, 150)
+    meteor.sprite.visible = true
+    meteor.life = 0.9
   }
+  /** 在镜头前方偏上的天空里随便起一颗流星 */
+  const randomMeteor = (camera: THREE.PerspectiveCamera) => {
+    const forward = camera.getWorldDirection(new THREE.Vector3())
+    fireMeteor(camera, forward.multiplyScalar(300).add(new THREE.Vector3((Math.random() - 0.5) * 220, 60 + Math.random() * 90, (Math.random() - 0.5) * 220)))
+  }
+
+  // 烟花：只在零点和节日当天放，从林子后面升起来
+  const fireworks = new Fireworks3D(dot, [0xffc857, 0xfff1d0, 0xff4a3a, 0x58d68a, 0xffc857], env.low)
+  scene.add(fireworks.sparks.points)
+  /** 烟花炸开的一瞬间把雪地照亮多少，很快暗回去 */
+  let flash = 0
+  fireworks.onBurst = () => (flash = Math.min(1, flash + 0.55))
+  const skyColor = lighting.uSkyColor.value.clone()
 
   const white = new THREE.Color(0.92, 0.96, 1)
   const gold = [new THREE.Color(2.4, 1.9, 0.9), new THREE.Color(2.2, 2.2, 2.2), new THREE.Color(2.4, 1.4, 0.6)]
@@ -689,7 +716,48 @@ export default function createChristmas(env: WorldEnv): World {
   }
 
   let camera: THREE.PerspectiveCamera | null = null
+  let party = false
   const scratch = new THREE.Vector3()
+
+  // ---------- 零点 ----------
+  /** 最后十秒的“屏住呼吸”有多深、终场的余兴还剩多少（都是 0 到 1） */
+  let hush = 0
+  let glory = 0
+  let starFlash = 0
+  let fireworkIn = 3
+  let cues: Cues | null = null
+  const launchFrom = new THREE.Vector3()
+  const launchTo = new THREE.Vector3()
+  /** 画面上的一点（-1 到 1）对应的方向上、林子后面的天空里，放一朵烟花。pattern 给了就拼成那个图案 */
+  const launchFirework = (view: THREE.PerspectiveCamera, x: number, y: number, scale: number, pattern?: { dots: [number, number][]; size: number; color: number }) => {
+    launchTo.set(x, y, 0.5).unproject(view).sub(view.position).normalize().multiplyScalar(74 + Math.random() * 22).add(view.position)
+    launchTo.y = THREE.MathUtils.clamp(launchTo.y, 20, 44)
+    launchFrom.set(launchTo.x + (Math.random() - 0.5) * 6, 4, launchTo.z + (Math.random() - 0.5) * 6)
+    if (pattern) fireworks.launchPattern(launchFrom, launchTo, pattern.dots, view, pattern.size, new THREE.Color(pattern.color).multiplyScalar(1.35))
+    else fireworks.launch(launchFrom, launchTo, scale)
+  }
+  const patterns = {
+    star: { dots: shapeDots('star'), size: 9, color: 0xffc857 },
+    tree: { dots: shapeDots('tree'), size: 10, color: 0x58d68a },
+    heart: { dots: shapeDots('heart'), size: 9, color: 0xff4a3a },
+  }
+
+  // 礼物落地：溅起一点雪和金粉
+  santa.onLand = (at) => {
+    puff(at, 16, 1.4)
+    burst(scratch.copy(at).setY(at.y + 0.3), 14, 1.6)
+  }
+  /** 空投的礼物落在哪里：树周围、镜头看得见的那半边，不压着邮筒、雪人和先落下的礼物 */
+  const landingSpot = () => {
+    const facing = camera ? Math.atan2(camera.position.x, camera.position.z) : 0
+    const taken = [mailbox.position, snowman.group.position, ...santa.drops.map((drop) => drop.position)]
+    for (let tries = 0; ; tries++) {
+      // 落在小火车的轨道外面、那圈纸灯笼里面
+      const p = polar(facing + (Math.random() - 0.5) * 2.8, 4.3 + Math.random() * 1.1)
+      p.y = hill(p.x, p.z)
+      if (tries > 12 || taken.every((other) => Math.hypot(other.x - p.x, other.z - p.z) > 0.95)) return p
+    }
+  }
 
   const kindOf = (object: THREE.Object3D | null): { kind: string; root: THREE.Object3D } | null => {
     for (let o = object; o; o = o.parent) if (o.userData.kind) return { kind: o.userData.kind, root: o }
@@ -702,9 +770,9 @@ export default function createChristmas(env: WorldEnv): World {
   baubles.balls.userData.kind = 'bauble'
   train.group.userData.kind = 'train'
   mailbox.userData.kind = 'mailbox'
-  sleigh.group.userData.kind = 'sleigh'
+  pole.userData.kind = 'pole'
   campfire.group.userData.kind = 'fire'
-  const pickable: THREE.Object3D[] = [baubles.balls, star, hull, cabin.group, ground, train.group, mailbox, sleigh.group, campfire.group]
+  const pickable: THREE.Object3D[] = [baubles.balls, star, hull, cabin.group, ground, train.group, mailbox, pole, campfire.group]
   for (const each of snowmen) {
     each.group.userData.kind = 'snowman'
     pickable.push(each.group)
@@ -728,13 +796,38 @@ export default function createChristmas(env: WorldEnv): World {
 
     update(dt: number, t: number, ctx: FrameContext) {
       camera = ctx.camera
+      party = ctx.party
       lighting.uTime.value = t
       pixelRatio.value = ctx.pixelRatio
       const starUniforms = (stars.material as THREE.ShaderMaterial).uniforms
       starUniforms.uTime.value = t
       starUniforms.uPixelRatio.value = ctx.pixelRatio
 
-      snow.update(dt, t, 0.5 + ctx.wind * 0.02, 0.2, 1, ctx.camera.position, ctx.pointScale)
+      // ---- 零点前后的气氛 ----
+      // 最后十秒屏住呼吸：灯暗下去，雪慢下来，只有树顶的星随着读秒一下一下地亮
+      hush += ((ctx.countdown !== null ? 1 : 0) - hush) * Math.min(1, dt * 2.5)
+      cues?.update(dt)
+      // 终场放完以后，余兴慢慢散去
+      glory = cues?.running ? 1 : Math.max(0, glory - dt / 10)
+      const lively = Math.max(glory, ctx.party ? 0.45 : 0)
+      lights.dim = 1 - 0.96 * hush
+      lights.festive = glory > 0 || ctx.party
+      if (lights.reveal < 1) lights.reveal = Math.min(1, lights.reveal + dt / 1.7)
+      for (const aurora of auroras) aurora.intensity.value = aurora.base * (1 - 0.6 * hush) * (1 + 1.9 * lively + 0.5 * lively * Math.sin(t * 1.7 + aurora.base * 40))
+      flash *= Math.exp(-dt * 3.2)
+      skyLight.intensity = 0.32 * (1 + flash * 2.6)
+      lighting.uSkyColor.value.copy(skyColor).multiplyScalar(1 + flash * 2.4)
+      fireworks.update(dt, ctx.pointScale)
+      if (dt > 0 && !ctx.quiet && !cues?.running && ctx.party) {
+        // 节日当天：林子后面隔一阵升起一两朵烟花
+        fireworkIn -= dt
+        if (fireworkIn <= 0) {
+          fireworkIn = 4 + Math.random() * 6
+          launchFirework(ctx.camera, Math.random() * 1.6 - 0.8, 0.25 + Math.random() * 0.6, 1.1 + Math.random() * 0.5)
+        }
+      }
+
+      snow.update(dt, t, 0.5 + ctx.wind * 0.02, 0.2, 1 - 0.75 * hush, ctx.camera.position, ctx.pointScale)
       flurry.update(dt, ctx.pointScale)
       sparkle.update(dt, ctx.pointScale)
 
@@ -749,16 +842,19 @@ export default function createChristmas(env: WorldEnv): World {
       cabin.update(dt, t, ctx.wind)
       for (const each of snowmen) each.update(dt, t)
       glowUniforms.uScale.value = ctx.pointScale
-      train.update(dt, flurry)
-      sleigh.update(dt)
+      // 读秒的时候小火车也慢慢停下来
+      train.update(dt * (1 - 0.92 * hush), flurry)
       campfire.update(dt, t, sparkle)
-      santa.update(dt, t, sparkle)
+      santa.update(dt, t, ctx.camera, sparkle, ctx.party)
       mailboxHint.material.opacity = 0.55 + 0.45 * Math.sin(t * 2.6)
 
-      const pulse = 0.8 + 0.2 * Math.sin(t * 2.2)
+      // 读秒时树顶的星每一秒亮一下，像心跳；零点那一刻猛地一亮
+      const beat = ctx.countdown === null ? 0 : Math.exp(-(Math.ceil(ctx.countdown) - ctx.countdown) * 5)
+      starFlash *= Math.exp(-dt * 1.3)
+      const pulse = (0.8 + 0.2 * Math.sin(t * 2.2)) * (1 - 0.5 * hush) + hush * beat * 1.1 + starFlash * 2.4 + lively * 0.25
       starGlow.scale.setScalar(1.3 * pulse)
       starFlare.scale.setScalar(1.9 * pulse)
-      starFlare.material.rotation = t * 0.05
+      starFlare.material.rotation = t * (0.05 + lively * 0.25)
 
       for (const gift of gifts) {
         if (gift.tag) gift.tag.material.opacity = 0.55 + 0.45 * Math.sin(t * 2.6 + gift.home * 9)
@@ -775,27 +871,28 @@ export default function createChristmas(env: WorldEnv): World {
       }
 
       meteorIn -= dt
-      if (meteorIn <= 0 && !meteor.visible) {
-        meteorIn = 9 + Math.random() * 12
-        // 在镜头前方偏上的天空里起一颗
-        const forward = ctx.camera.getWorldDirection(scratch)
-        fireMeteor(ctx.camera, forward.multiplyScalar(300).add(new THREE.Vector3((Math.random() - 0.5) * 160, 70 + Math.random() * 70, 0)))
+      if (meteorIn <= 0 && hush < 0.5) {
+        // 平时十来秒一颗；终场是一场流星雨；节日当天也比平时多
+        meteorIn = glory > 0.3 ? 0.25 + Math.random() * 0.5 : ctx.party ? 3 + Math.random() * 4 : 9 + Math.random() * 12
+        randomMeteor(ctx.camera)
       }
-      if (meteor.visible) {
-        meteorLife -= dt
-        meteor.position.addScaledVector(meteorVelocity, dt)
-        meteor.material.opacity = Math.sin(Math.max(0, meteorLife / 0.9) * Math.PI)
-        if (meteorLife <= 0) meteor.visible = false
+      for (const meteor of meteors) {
+        if (!meteor.sprite.visible) continue
+        meteor.life -= dt
+        meteor.sprite.position.addScaledVector(meteor.velocity, dt)
+        meteor.sprite.material.opacity = Math.sin(Math.max(0, meteor.life / 0.9) * Math.PI)
+        if (meteor.life <= 0) meteor.sprite.visible = false
       }
     },
 
     tap(ray: THREE.Raycaster) {
       const hit = ray.intersectObjects(pickable, true)[0]
       const found = hit ? kindOf(hit.object) : null
-      // 点到天上的圣诞老人
-      if ((!found || found.kind === 'ground') && ray.intersectObject(santa.plane, false).length) {
+      // 点到天上的圣诞老人：他挥挥手，丢下一份礼物
+      if ((!found || found.kind === 'ground') && ray.intersectObject(santa.hit, false).length) {
         santa.wave()
-        emitSceneEvent({ type: 'notice', text: 'Ho ho ho——圣诞老人朝你挥了挥手' })
+        santa.drop(landingSpot())
+        emitSceneEvent({ type: 'notice', text: party ? 'Ho ho ho——圣诞快乐！' : 'Ho ho ho——圣诞老人给你丢下一份礼物' })
         return
       }
       if (!hit || !found || found.kind === 'ground') {
@@ -840,10 +937,9 @@ export default function createChristmas(env: WorldEnv): World {
       } else if (found.kind === 'mailbox') {
         burst(scratch.copy(mailbox.position).setY(mailbox.position.y + 1.3), 16, 1.6)
         emitSceneEvent({ type: 'compose' })
-      } else if (found.kind === 'sleigh') {
-        sleigh.jingle()
-        burst(scratch.copy(sleigh.group.position).setY(sleigh.group.position.y + 1.2), 14, 1.8)
-        emitSceneEvent({ type: 'notice', text: '叮铃铃——驯鹿等不及要出发了' })
+      } else if (found.kind === 'pole') {
+        burst(scratch.copy(pole.position).setY(pole.position.y + 2.8), 14, 1.6)
+        emitSceneEvent({ type: 'notice', text: '北极点：圣诞老人的家，一直往北' })
       } else if (found.kind === 'fire') {
         campfire.stoke()
       }
@@ -858,6 +954,70 @@ export default function createChristmas(env: WorldEnv): World {
         gift.velocity = -0.01
         markGift(gift)
       }
+    },
+
+    finale() {
+      const view = camera
+      if (!view) return
+      const few = env.low ? 0.55 : 1
+      const list: [number, () => void][] = [
+        // 零点整：树顶的星猛地一亮，灯从树脚盘旋着亮到树顶，满树的挂饰和积雪都被震得一抖
+        [
+          0,
+          () => {
+            glory = 1
+            starFlash = 1
+            lights.reveal = 0
+            // 圣诞老人从左侧进场，压低了从树顶掠过，一路往下丢礼物
+            santa.flyby(Math.atan2(view.position.x, view.position.z))
+            burst(star.position, 90, 5)
+            // 一圈金粉贴着雪地从树脚荡开
+            for (let i = 0; i < 140; i++) {
+              const a = (i / 140) * TAU
+              sparkle.emit(polar(a, 1.6, 0.25), Math.sin(a) * 5.5, 0.6 + Math.random(), Math.cos(a) * 5.5, gold[i % 3], 1, 0.12 + Math.random() * 0.1, 1 + Math.random() * 0.8, 1.2, 1.6)
+            }
+            campfire.stoke()
+          },
+        ],
+        [
+          0.35,
+          () => {
+            const middle = scratch.set(0, TREE_Y + TREE_HEIGHT * 0.5, 0)
+            baubles.shake(middle, 10)
+            for (const p of clumps.shake(middle, 10)) if (Math.random() < 0.5) puff(p, 4, 0.5)
+          },
+        ],
+        [1, () => train.whistle()],
+        [1.7, () => burst(star.position, 60, 4)],
+        [2.2, () => snowmen.forEach((each) => each.poke())],
+        [
+          6.4,
+          () => {
+            santa.wave()
+            emitSceneEvent({ type: 'notice', text: 'Ho ho ho——圣诞快乐！' })
+          },
+        ],
+        // 拼图案的烟花：一颗星、一棵树、一颗心
+        [5, () => launchFirework(view, 0, 0.62, 1, patterns.star)],
+        [15, () => launchFirework(view, -0.35, 0.6, 1, patterns.tree)],
+        [24, () => launchFirework(view, 0.3, 0.62, 1, patterns.heart)],
+        [33, () => launchFirework(view, -0.1, 0.66, 1, patterns.star)],
+        [38, () => (fireworkIn = 5)],
+      ]
+      // 树下的礼物挨个蹦起来
+      gifts.forEach((gift, i) => {
+        list.push([1.1 + i * 0.07, () => {
+          if (gift.velocity === 0) gift.velocity = 2 + Math.random() * 1.2
+        }])
+      })
+      // 礼物从天上一份份飘下来
+      for (let i = 0; i < Math.round(8 * few); i++) list.push([6.8 + i * 0.75, () => santa.drop(landingSpot())])
+      // 林子后面的烟花：先疏后密，最后一阵最热闹
+      for (let at = 3; at < 36; at += at < 26 ? 1.5 / few : 0.6 / few) {
+        list.push([at + Math.random() * 0.5, () => launchFirework(view, Math.random() * 1.8 - 0.9, 0.2 + Math.random() * 0.7, 1.1 + Math.random() * 0.7)])
+      }
+      cues = new Cues(list)
+      cues.start()
     },
 
     dispose() {

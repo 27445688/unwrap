@@ -37,6 +37,11 @@ export interface AppOptions {
   blocklist?: string[]
   /** 人机验证的难度（哈希开头的零比特数）；测试里调低 */
   powBits?: number
+  /**
+   * 仅开发用：把“现在”拨到某一刻（null 是拨回真实时间）。
+   * 传了它才有 /api/dev/clock 这个接口；生产环境不传，接口就不存在
+   */
+  setNow?: (target: number | null) => void
 }
 
 interface User {
@@ -138,6 +143,17 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     const user = viewer(ctx)
     return { user: user ? publicUser(user) : null, now: now() }
   })
+
+  if (options.setNow) {
+    const setNow = options.setNow
+    // 开发时页面上的“拨时间”面板用：看零点前后和开封的效果，不用重启服务
+    router.add('POST', '/api/dev/clock', (ctx) => {
+      const target = ctx.body.now
+      if (target !== null && (typeof target !== 'number' || !Number.isFinite(target))) throw new HttpError(400, 'now 要么是毫秒时间戳，要么是 null')
+      setNow(target)
+      return { now: now() }
+    })
+  }
 
   router.add('GET', '/api/challenge', (ctx) => {
     limit(`challenge:${ctx.ip}`, 30, MINUTE)

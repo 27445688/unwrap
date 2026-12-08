@@ -351,6 +351,10 @@ export function buildTower(spots: GlowSpot[], beacons: GlowSpot[]) {
     chime() {
       ring = 1
     },
+    /** 读秒：钟面轻轻亮一下 */
+    tick() {
+      ring = Math.max(ring, 0.4)
+    },
     update(dt: number, t: number) {
       const beijing = now() + 8 * 3_600_000
       const seconds = (beijing % 60_000) / 1000

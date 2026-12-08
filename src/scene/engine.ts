@@ -29,6 +29,7 @@ export class Engine implements SceneInput {
   private t = 0
   private stale = true
   private pointerX: number | null = null
+  private timers: number[] = []
 
   /** animated 为 false 时（系统开启了“减少动态效果”）只画静止的一帧 */
   constructor(canvas: HTMLCanvasElement, scene: Scene, animated: boolean) {
@@ -52,6 +53,7 @@ export class Engine implements SceneInput {
   destroy() {
     cancelAnimationFrame(this.raf)
     this.raf = 0
+    this.timers.forEach((timer) => window.clearTimeout(timer))
     this.observer.disconnect()
     window.removeEventListener('pointermove', this.onPointerMove)
     document.removeEventListener('visibilitychange', this.onVisibility)
@@ -71,6 +73,16 @@ export class Engine implements SceneInput {
   }
 
   release() {}
+
+  /** 平面场景的终场：十来秒里在画面上半部接连点出二十几发 */
+  celebrate() {
+    if (!this.animated) return
+    for (let i = 0; i < 26; i++) {
+      this.timers.push(
+        window.setTimeout(() => this.scene.tap(this.canvas.clientWidth * (0.1 + Math.random() * 0.8), this.canvas.clientHeight * (0.1 + Math.random() * 0.4)), i * 420 + Math.random() * 300),
+      )
+    }
+  }
 
   private schedule() {
     if (!this.raf && !document.hidden) this.raf = requestAnimationFrame(this.loop)

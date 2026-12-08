@@ -9,6 +9,12 @@ const TONE = `
   #include <colorspace_fragment>
 `
 
+/** 把 dotMatrix 排出来的字换算成拼图案烟花用的坐标：中心为原点，y 向上，字高为 2 */
+export function textDots(text: string, weight: number, family: string, rows: number): [x: number, y: number][] {
+  const { dots, cols } = dotMatrix(text, weight, family, rows)
+  return dots.map(([col, row]) => [((col - (cols - 1) / 2) / rows) * 2, (((rows - 1) / 2 - row) / rows) * 2])
+}
+
 /** 以场景中心为原点的极坐标：angle 为 0 时在 +z 方向（镜头起始的一侧），往 +x 方向转 */
 export function polar(angle: number, r: number, y = 0): THREE.Vector3 {
   return new THREE.Vector3(Math.sin(angle) * r, y, Math.cos(angle) * r)
@@ -36,6 +42,76 @@ export function stick(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1 = r0, s
   const geometry = new THREE.CylinderGeometry(r1, r0, a.distanceTo(b), sides)
   geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, b.clone().sub(a).normalize()))
   return geometry.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+}
+
+/**
+ * 按时间表依次触发的一串动作，终场的编排用它：每一项是“开始后第几秒”和“做什么”。
+ * start() 之后每帧调 update(dt)，到点的动作各执行一次
+ */
+export class Cues {
+  /** 开始后过了多久；没在放的时候是 -1 */
+  time = -1
+  private list: [at: number, run: () => void][]
+  private next = 0
+
+  constructor(list: [at: number, run: () => void][]) {
+    this.list = [...list].sort((a, b) => a[0] - b[0])
+  }
+
+  get running(): boolean {
+    return this.time >= 0
+  }
+
+  start() {
+    this.time = 0
+    this.next = 0
+  }
+
+  update(dt: number) {
+    if (this.time < 0) return
+    this.time += dt
+    while (this.next < this.list.length && this.list[this.next][0] <= this.time) this.list[this.next++][1]()
+    if (this.next >= this.list.length) this.time = -1
+  }
+}
+
+/** 几种简单图案的点阵，给拼图案的烟花用。坐标以图案中心为原点，大致在 -1 到 1 之间，y 向上 */
+export function shapeDots(shape: 'star' | 'tree' | 'heart'): [x: number, y: number][] {
+  const dots: [number, number][] = []
+  const line = (ax: number, ay: number, bx: number, by: number, n: number) => {
+    for (let i = 0; i < n; i++) dots.push([ax + ((bx - ax) * i) / n, ay + ((by - ay) * i) / n])
+  }
+  if (shape === 'star') {
+    // 五角星的轮廓
+    for (let k = 0; k < 10; k++) {
+      const a = Math.PI / 2 + (k * Math.PI) / 5
+      const b = a + Math.PI / 5
+      const ra = k % 2 ? 0.4 : 1
+      const rb = k % 2 ? 1 : 0.4
+      line(Math.cos(a) * ra, Math.sin(a) * ra, Math.cos(b) * rb, Math.sin(b) * rb, 7)
+    }
+  } else if (shape === 'tree') {
+    // 三层树冠、一截树干、顶上一颗星
+    const tiers: [top: number, bottom: number, half: number][] = [
+      [0.9, 0.35, 0.42],
+      [0.5, -0.1, 0.62],
+      [0.05, -0.6, 0.85],
+    ]
+    for (const [top, bottom, half] of tiers) {
+      line(0, top, -half, bottom, 7)
+      line(0, top, half, bottom, 7)
+      line(-half, bottom, half, bottom, 9)
+    }
+    line(-0.12, -0.6, -0.12, -0.95, 3)
+    line(0.12, -0.6, 0.12, -0.95, 3)
+    dots.push([0, 1.05], [0, 0.97])
+  } else {
+    for (let i = 0; i < 64; i++) {
+      const t = (i / 64) * TAU
+      dots.push([(16 * Math.sin(t) ** 3) / 17, (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 17 + 0.1])
+    }
+  }
+  return dots
 }
 
 /** 把一行字变成点阵：每个亮点的列、行（行从上往下数），和总列数。用来排灯泡招牌 */
@@ -258,7 +334,10 @@ export interface GlowSpot {
   size: number
 }
 
-/** 一批固定位置的光点：路灯、檐下的灯笼、楼顶的航标灯。blink 为 1 时各自明灭 */
+/**
+ * 一批固定位置的光点：路灯、檐下的灯笼、楼顶的航标灯。blink 为 1 时各自明灭。
+ * 整体的亮度可以用材质的 uGain 调（见 gainOf）
+ */
 export function glowPoints(
   spots: GlowSpot[],
   map: THREE.Texture,
@@ -282,16 +361,17 @@ export function glowPoints(
   const points = new THREE.Points(
     geometry,
     new THREE.ShaderMaterial({
-      uniforms: { ...uniforms, uMap: { value: map }, uBlink: { value: blink } },
+      uniforms: { ...uniforms, uMap: { value: map }, uBlink: { value: blink }, uGain: { value: 1 } },
       vertexShader: `
         attribute vec3 aColor;
         attribute vec3 aExtra;
         uniform float uTime;
         uniform float uScale;
         uniform float uBlink;
+        uniform float uGain;
         varying vec3 vColor;
         void main() {
-          vColor = aColor * (1.0 - uBlink * (0.5 + 0.5 * sin(uTime * aExtra.z + aExtra.y)));
+          vColor = aColor * uGain * (1.0 - uBlink * (0.5 + 0.5 * sin(uTime * aExtra.z + aExtra.y)));
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mv;
           gl_PointSize = clamp(aExtra.x * uScale / max(0.1, -mv.z), 2.0, 96.0);
@@ -313,6 +393,11 @@ export function glowPoints(
   points.frustumCulled = false
   points.renderOrder = 3
   return points
+}
+
+/** glowPoints 画出来的一批光点的整体亮度：读写它的 value */
+export function gainOf(points: THREE.Points): { value: number } {
+  return (points.material as THREE.ShaderMaterial).uniforms.uGain
 }
 
 /** 飘雪：位置全在显卡里算，围着镜头循环，不占 CPU */

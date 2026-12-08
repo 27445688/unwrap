@@ -278,7 +278,11 @@ export function ComposeDialog({
             className="mt-2"
           />
         ) : (
-          <p className="mt-2 text-sm text-tint">三个节日都已经过去了，暂时不能再写。</p>
+          <p className="mt-2 text-sm text-tint">
+            {sealing && HOLIDAYS.some((h) => phaseOf(h, nowMs) === 'today')
+              ? '后面没有可以封存的节日了。可以改成“公开”，贴到今天的留言墙上。'
+              : '三个节日都已经过去了，暂时不能再写。'}
+          </p>
         )}
 
         <textarea

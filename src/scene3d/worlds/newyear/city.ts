@@ -121,33 +121,43 @@ class Blocks {
   }
 }
 
-/** 楼顶大屏幕上放的画面 */
-function screenTexture(): THREE.CanvasTexture {
+/** 临湖大楼上的大屏幕：平时是“2027 新年快乐”，读秒时显示数字 */
+function makeScreen() {
   const canvas = document.createElement('canvas')
   canvas.width = 512
   canvas.height = 256
   const g = canvas.getContext('2d')!
   const font = (size: number) => `900 ${size}px 'Arial Black', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif`
-  const draw = () => {
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.anisotropy = 4
+  let showing: string | null | undefined
+  /** digit 给了就显示这个数字，不给就是平时的画面 */
+  const show = (digit: string | null) => {
+    if (digit === showing) return
+    showing = digit
     const sky = g.createLinearGradient(0, 0, 512, 256)
-    sky.addColorStop(0, '#ff2f8e')
-    sky.addColorStop(0.5, '#7a3cff')
-    sky.addColorStop(1, '#1f7bff')
+    sky.addColorStop(0, digit ? '#1a0a3a' : '#ff2f8e')
+    sky.addColorStop(0.5, digit ? '#3a1466' : '#7a3cff')
+    sky.addColorStop(1, digit ? '#0a1a4a' : '#1f7bff')
     g.fillStyle = sky
     g.fillRect(0, 0, 512, 256)
     g.fillStyle = '#fff'
     g.textAlign = 'center'
     g.textBaseline = 'middle'
-    g.font = font(128)
-    g.fillText('2027', 256, 100)
-    g.font = font(44)
-    g.fillText('新年快乐', 256, 200)
+    if (digit) {
+      g.font = font(230)
+      g.fillText(digit, 256, 138)
+    } else {
+      g.font = font(128)
+      g.fillText('2027', 256, 100)
+      g.font = font(44)
+      g.fillText('新年快乐', 256, 200)
+    }
+    texture.needsUpdate = true
   }
-  draw()
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.anisotropy = 4
-  return texture
+  show(null)
+  return { texture, show }
 }
 
 interface Shared {
@@ -352,6 +362,8 @@ function buildBridge({ dot, steady, beacons, uniforms }: Shared) {
   const at = traffic.geometry.attributes.position
   return {
     group,
+    /** 桥面的两端：零点时火瀑布从这条线上淌下来 */
+    span: [new THREE.Vector3(-END, DECK - 0.6, 0).applyMatrix4(group.matrix), new THREE.Vector3(END, DECK - 0.6, 0).applyMatrix4(group.matrix)] as const,
     update(dt: number) {
       cars.forEach((car, i) => {
         car.x += car.speed * car.lane * dt
@@ -367,6 +379,7 @@ export function buildCity(shared: Shared) {
   const { low, rng, dot, steady, twinkle, beacons } = shared
   const group = new THREE.Group()
   const stone = new THREE.MeshStandardMaterial({ color: 0x1a1d2a, roughness: 0.9 })
+  const display = makeScreen()
 
   // ---------- 岸：河口那一段是断开的 ----------
   const gapEnd = RIVER.at + RIVER.half
@@ -595,7 +608,7 @@ export function buildCity(shared: Shared) {
     const angle = FAR + 2
     const at = polar(angle, rings[0][0] + 6)
     blocks[1].add(at, angle, 40, 16, 0, QUAY + 34)
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(34, 17), new THREE.MeshBasicMaterial({ map: screenTexture(), color: new THREE.Color(1.05, 1.05, 1.05) }))
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(34, 17), new THREE.MeshBasicMaterial({ map: display.texture, color: new THREE.Color(1.05, 1.05, 1.05) }))
     screen.position.copy(at).addScaledVector(polar(angle, 1), -8.15).setY(QUAY + 21)
     screen.rotation.y = angle + Math.PI
     group.add(screen)
@@ -632,6 +645,10 @@ export function buildCity(shared: Shared) {
   return {
     group,
     wheel,
+    /** 悬索桥桥面的两端 */
+    bridgeSpan: bridge.span,
+    /** 大屏幕上显示什么：一个数字，或者 null（平时的画面） */
+    showOnScreen: display.show,
     update(dt: number) {
       wheel.update(dt)
       bridge.update(dt)

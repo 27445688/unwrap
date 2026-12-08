@@ -306,45 +306,71 @@ export function makeGazebo(dot: THREE.Texture, withLight: boolean) {
   return { group, bulbs }
 }
 
-/** 一头鹿，头朝 +z。harness：套着红色的挽具；graze：低头在雪里找吃的 */
-function deerParts(harness: boolean, graze = false): THREE.BufferGeometry[] {
+/** 鹿腿的尺寸：髋关节在身上的位置、大腿和小腿各多长。站着的鹿和会跑的驯鹿共用 */
+export const DEER_LEG = { hipX: 0.13, hipY: 0.68, hipZ: 0.36, upper: 0.33, lower: 0.35 }
+
+/** 一头鹿除了腿以外的部分，头朝 +z。harness：套着红色的项圈和鞍垫，挂着铃铛；graze：低头在雪里找吃的 */
+export function deerTorso(harness: boolean, graze = false): THREE.BufferGeometry[] {
   const coat = 0x7a5236
   const pale = 0xd9c9a6
+  const cream = 0xf0e6d2
   const head = graze ? V(0, 0.4, 0.82) : V(0, 1.36, 0.72)
+  // 脸朝哪边：抬着头时略微朝下，吃草时几乎朝着地面
+  const tilt = graze ? 1.1 : 0.15
+  const face = V(0, -Math.sin(tilt), Math.cos(tilt))
+  const along = (distance: number) => head.clone().addScaledVector(face, distance)
+  const snout = along(0.15)
+  const nose = along(0.26)
   const parts: THREE.BufferGeometry[] = [
-    tinted(new THREE.SphereGeometry(0.28, 12, 10).scale(1, 0.86, 1.85).translate(0, 0.8, 0), coat),
-    tinted(new THREE.SphereGeometry(0.09, 8, 6).translate(0, 0.9, -0.52), 0xf0ece4),
-    tinted(stick(V(0, 0.9, 0.4), head, 0.13, 0.085, 8), coat),
-    // 头：一个朝前（低头时朝下）拉长的球，前端是鼻子
-    tinted(
-      new THREE.SphereGeometry(0.1, 10, 8)
-        .scale(1, 1, 1.7)
-        .rotateX(graze ? 1.1 : 0.15)
-        .translate(head.x, head.y + (graze ? -0.06 : 0.02), head.z + 0.09),
-      coat,
-    ),
+    // 身子：前胸厚一些，肚皮和胸前的毛颜色浅
+    tinted(new THREE.SphereGeometry(0.28, 14, 10).scale(1, 0.86, 1.85).translate(0, 0.8, 0), coat),
+    tinted(new THREE.SphereGeometry(0.27, 12, 10).scale(0.98, 0.98, 0.9).translate(0, 0.84, 0.3), coat),
+    tinted(new THREE.SphereGeometry(0.22, 12, 8).scale(0.9, 0.6, 1.6).translate(0, 0.66, 0), cream),
+    tinted(new THREE.SphereGeometry(0.16, 10, 8).scale(1, 1.2, 0.7).translate(0, 0.86, 0.5), cream),
+    tinted(new THREE.SphereGeometry(0.085, 8, 6).scale(1, 1.3, 1).translate(0, 0.93, -0.53), cream),
+    tinted(stick(V(0, 0.92, 0.42), head, 0.14, 0.09, 8), coat),
+    // 头：脑袋、往前收窄的口鼻、黑鼻头
+    tinted(new THREE.SphereGeometry(0.105, 10, 8).scale(1, 1, 1.25).rotateX(tilt).translate(head.x, head.y + 0.02, head.z + 0.03), coat),
+    tinted(new THREE.CylinderGeometry(0.05, 0.078, 0.2, 8).rotateX(Math.PI / 2 + tilt).translate(snout.x, snout.y, snout.z), coat),
+    tinted(new THREE.SphereGeometry(0.042, 8, 6).translate(nose.x, nose.y, nose.z), 0x1a1210),
   ]
   const crown = V(0, head.y + (graze ? 0.02 : 0.1), head.z + (graze ? -0.02 : 0.02))
   for (const side of [-1, 1]) {
-    for (const z of [-0.34, 0.34]) {
-      parts.push(tinted(stick(V(side * 0.13, 0.66, z), V(side * 0.13, 0.05, z), 0.055, 0.035), coat))
-      parts.push(tinted(new THREE.CylinderGeometry(0.04, 0.045, 0.07, 6).translate(side * 0.13, 0.035, z), 0x2a1c14))
-    }
+    const eye = along(0.07)
+    parts.push(tinted(new THREE.SphereGeometry(0.022, 6, 5).translate(side * 0.088, eye.y + 0.05, eye.z), 0x0c0a0a))
     parts.push(tinted(new THREE.ConeGeometry(0.035, 0.13, 5).rotateZ(-side * 1).translate(crown.x + side * 0.11, crown.y, crown.z - 0.03), coat))
     // 角：一根主干往上往外，分出三个杈
     const root = V(side * 0.05, crown.y + 0.02, crown.z)
-    const tip = V(side * 0.22, crown.y + 0.5, crown.z - 0.14)
-    parts.push(tinted(stick(root, tip, 0.022, 0.014, 5), pale))
+    const tip = V(side * 0.25, crown.y + 0.56, crown.z - 0.16)
+    parts.push(tinted(stick(root, tip, 0.024, 0.015, 5), pale))
     const tines: [at: number, to: THREE.Vector3][] = [
-      [0.35, V(side * 0.14, crown.y + 0.36, crown.z + 0.12)],
-      [0.7, V(side * 0.36, crown.y + 0.5, crown.z - 0.04)],
-      [1, V(side * 0.14, crown.y + 0.64, crown.z - 0.24)],
+      [0.35, V(side * 0.15, crown.y + 0.4, crown.z + 0.14)],
+      [0.7, V(side * 0.4, crown.y + 0.56, crown.z - 0.05)],
+      [1, V(side * 0.16, crown.y + 0.72, crown.z - 0.27)],
     ]
-    for (const [at, to] of tines) parts.push(tinted(stick(root.clone().lerp(tip, at), to, 0.015, 0.009, 4), pale))
+    for (const [at, to] of tines) parts.push(tinted(stick(root.clone().lerp(tip, at), to, 0.016, 0.009, 4), pale))
   }
   if (harness) {
-    parts.push(tinted(new THREE.TorusGeometry(0.265, 0.032, 6, 18).scale(1, 0.9, 1).translate(0, 0.81, 0.3), RED))
-    for (const x of [-0.16, 0, 0.16]) parts.push(tinted(new THREE.SphereGeometry(0.035, 6, 5).translate(x, 0.58 + Math.abs(x) * 0.3, 0.3), GOLD))
+    parts.push(tinted(new THREE.TorusGeometry(0.275, 0.034, 6, 18).scale(1, 0.92, 1).translate(0, 0.83, 0.3), RED))
+    for (const x of [-0.17, 0, 0.17]) parts.push(tinted(new THREE.SphereGeometry(0.036, 6, 5).translate(x, 0.585 + Math.abs(x) * 0.32, 0.31), GOLD))
+    // 搭在背上的红鞍垫，两边各缀一排小铃铛
+    parts.push(tinted(new THREE.CylinderGeometry(0.292, 0.292, 0.46, 12, 1, true, Math.PI - 1.15, 2.3).rotateX(Math.PI / 2).scale(1, 0.88, 1).translate(0, 0.8, -0.06), 0xa8141c))
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 4; k++) parts.push(tinted(new THREE.SphereGeometry(0.024, 6, 5).translate(side * 0.268, 0.69, -0.24 + k * 0.12), GOLD))
+    }
+  }
+  return parts
+}
+
+/** 一头站着的鹿：身子加上四条直立的腿 */
+function deerParts(harness: boolean, graze = false): THREE.BufferGeometry[] {
+  const parts = deerTorso(harness, graze)
+  const { hipX, hipY, hipZ } = DEER_LEG
+  for (const side of [-1, 1]) {
+    for (const z of [-hipZ, hipZ]) {
+      parts.push(tinted(stick(V(side * hipX, hipY, z), V(side * hipX, 0.05, z), 0.055, 0.035), 0x7a5236))
+      parts.push(tinted(new THREE.CylinderGeometry(0.04, 0.045, 0.07, 6).translate(side * hipX, 0.035, z), 0x2a1c14))
+    }
   }
   return parts
 }
@@ -362,88 +388,39 @@ export function makeDeer(): THREE.Group {
   return group
 }
 
-/** 停在雪地里的雪橇，前面套着两头驯鹿，雪橇上是一大袋礼物。车头朝 +z。点一下铃铛响，驯鹿蹦一蹦 */
-export function makeSleigh(dot: THREE.Texture, withLight: boolean) {
+/** 北极点的路标：红白相间的柱子，顶上一颗金球，牌子指着圣诞老人家的方向。正面朝 +z */
+export function makeNorthPole(dot: THREE.Texture): THREE.Group {
   const group = new THREE.Group()
-  const material = painted()
-
-  // 车身的侧面轮廓：后面是高高的靠背，前面卷起来
-  const profile = new THREE.Shape()
-  profile.moveTo(-0.85, 0.32)
-  profile.lineTo(0.7, 0.32)
-  profile.quadraticCurveTo(1, 0.36, 1.02, 0.8)
-  profile.lineTo(0.9, 0.82)
-  profile.quadraticCurveTo(0.86, 0.58, 0.62, 0.6)
-  profile.lineTo(-0.45, 0.6)
-  profile.quadraticCurveTo(-0.6, 0.62, -0.66, 1.18)
-  profile.lineTo(-0.82, 1.22)
-  profile.quadraticCurveTo(-0.98, 0.7, -0.85, 0.32)
-  const body = new THREE.ExtrudeGeometry(profile, { depth: 0.9, bevelEnabled: false }).translate(0, 0, -0.45).rotateY(-Math.PI / 2)
   const parts: THREE.BufferGeometry[] = [
-    tinted(body, 0xa8141c),
-    tinted(new THREE.SphereGeometry(0.42, 14, 10).scale(1, 0.95, 0.9).translate(0, 1, -0.18), 0x7a5a36),
-    tinted(new THREE.BoxGeometry(0.2, 0.2, 0.2).rotateY(0.5).translate(-0.14, 1.42, -0.2), GREEN),
-    tinted(new THREE.BoxGeometry(0.16, 0.16, 0.16).rotateY(-0.3).translate(0.16, 1.4, -0.1), 0xf1ede2),
+    tinted(new THREE.SphereGeometry(0.7, 12, 8).scale(1, 0.3, 1), SNOW),
+    tinted(new THREE.SphereGeometry(0.17, 12, 10).translate(0, 2.78, 0), GOLD),
+    tinted(new THREE.SphereGeometry(0.15, 10, 6).scale(1, 0.4, 1).translate(0, 2.93, 0), SNOW),
+    tinted(new THREE.BoxGeometry(1.36, 0.42, 0.06).translate(0.42, 2.08, 0), 0x6e4c35),
+    tinted(new THREE.BoxGeometry(1.4, 0.07, 0.12).translate(0.42, 2.31, 0), SNOW),
   ]
-  for (const side of [-0.42, 0.42]) {
-    // 滑板：前头高高卷起
-    const runner = new THREE.CatmullRomCurve3([
-      V(side, 0.2, -1.05),
-      V(side, 0.06, -0.9),
-      V(side, 0.06, 0.6),
-      V(side, 0.14, 0.95),
-      V(side, 0.4, 1.15),
-      V(side, 0.62, 1.1),
-      V(side, 0.66, 0.98),
-    ])
-    parts.push(tinted(new THREE.TubeGeometry(runner, 24, 0.03, 5), GOLD))
-    for (const z of [-0.6, 0, 0.55]) parts.push(tinted(stick(V(side, 0.06, z), V(side, 0.33, z), 0.022), GOLD))
-  }
-  group.add(new THREE.Mesh(mergeGeometries(parts), material))
+  for (let k = 0; k < 9; k++) parts.push(tinted(new THREE.CylinderGeometry(0.085, 0.085, 0.3, 12).translate(0, 0.15 + k * 0.3, 0), k % 2 ? 0xf1ede2 : RED))
+  group.add(new THREE.Mesh(mergeGeometries(parts), painted()))
 
-  // 两头驯鹿，左边那头是红鼻子
-  const reins: THREE.Vector3[] = []
-  const deer = [-0.45, 0.45].map((x) => {
-    const mesh = new THREE.Mesh(mergeGeometries(deerParts(true)), material)
-    mesh.position.set(x, 0, 2.5)
-    group.add(mesh)
-    reins.push(V(x * 0.5, 0.82, 1), V(x, 0.95, 2.75))
-    return { mesh, velocity: 0 }
-  })
-  group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(reins), new THREE.LineBasicMaterial({ color: 0x6a1410 })))
-  const nose = glowSprite(dot, 0xff2a1a, 1.3, 0.3)
-  nose.position.set(0, 1.39, 0.99)
-  deer[0].mesh.add(nose)
-
-  // 车头挑着一盏马灯，照亮驯鹿和雪橇
-  const lampAt = V(0.62, 1.55, 1.05)
-  group.add(new THREE.Mesh(mergeGeometries([tinted(stick(V(0.5, 0.6, 0.9), V(0.62, 1.7, 1.02), 0.022), GOLD), tinted(stick(V(0.62, 1.7, 1.02), lampAt, 0.01), BLACK)]), material))
-  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.5, 0.6) }))
-  lamp.position.copy(lampAt)
-  const lampGlow = glowSprite(dot, 0xffb866, 0.5, 1.6)
-  lampGlow.position.copy(lampAt)
-  group.add(lamp, lampGlow)
-  if (withLight) {
-    const light = new THREE.PointLight(0xffc27a, 9, 9, 2)
-    light.position.set(0.9, 1.7, 1.6)
-    group.add(light)
+  // 牌子上的字
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 80
+  const g = canvas.getContext('2d')!
+  g.fillStyle = '#f4efe2'
+  g.font = "700 40px 'DM Serif Display', Georgia, 'Times New Roman', serif"
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.fillText('NORTH POLE', 128, 42)
+  const label = new THREE.CanvasTexture(canvas)
+  label.colorSpace = THREE.SRGBColorSpace
+  for (const side of [1, -1]) {
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 0.38), new THREE.MeshBasicMaterial({ map: label, transparent: true, depthWrite: false }))
+    face.position.set(0.42, 2.08, side * 0.034)
+    if (side < 0) face.rotation.y = Math.PI
+    group.add(face)
   }
-
-  return {
-    group,
-    jingle() {
-      deer.forEach((d, i) => (d.velocity = 2.2 + i * 0.5))
-    },
-    update(dt: number) {
-      for (const d of deer) {
-        if (d.mesh.position.y <= 0 && d.velocity === 0) continue
-        d.velocity -= 9.8 * dt
-        d.mesh.position.y += d.velocity * dt
-        if (d.mesh.position.y <= 0) {
-          d.mesh.position.y = 0
-          d.velocity = d.velocity < -1.2 ? -d.velocity * 0.4 : 0
-        }
-      }
-    },
-  }
+  const glow = glowSprite(dot, 0xffd98a, 0.5, 1.2)
+  glow.position.y = 2.8
+  group.add(glow)
+  return group
 }

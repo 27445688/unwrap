@@ -1,8 +1,6 @@
 import { useEffect, useEffectEvent, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-
-// 可能同时开着两层弹层（写留言时弹出登录框）：键盘只归最上面那层管
-const open: symbol[] = []
+import { anyDialogOpen, dialogOpened } from '../../lib/dialogs'
 
 const FOCUSABLE =
   'button:not(:disabled), [href], input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
@@ -23,13 +21,12 @@ export function Dialog({
   useEffect(() => {
     const el = panel.current!
     const opener = document.activeElement as HTMLElement | null
-    const self = Symbol()
-    open.push(self)
+    const self = dialogOpened()
     document.documentElement.style.overflow = 'hidden'
     ;(el.querySelector<HTMLElement>('[data-autofocus]') ?? el).focus()
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (open[open.length - 1] !== self) return
+      if (!self.isTop()) return
       if (e.key === 'Escape') {
         close()
         return
@@ -51,8 +48,8 @@ export function Dialog({
     document.addEventListener('keydown', onKeyDown)
     return () => {
       document.removeEventListener('keydown', onKeyDown)
-      open.splice(open.indexOf(self), 1)
-      if (!open.length) document.documentElement.style.overflow = ''
+      self.close()
+      if (!anyDialogOpen()) document.documentElement.style.overflow = ''
       opener?.focus({ preventScroll: true })
     }
   }, [])

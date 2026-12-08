@@ -300,6 +300,26 @@ test('登录试错太多次会被限制；别的网站发来的请求一律拒�
   assert.equal((await client.get('/api/logout')).status, 405)
 })
 
+test('拨时间的接口只在开发时存在', async () => {
+  // 这台测试服务器和生产环境一样，没有传 setNow：接口不存在
+  const visitor = browser()
+  const absent = await visitor.post('/api/dev/clock', { now: at('2026-12-25T00:00:00+08:00') })
+  assert.equal(absent.status, 404)
+
+  // 传了 setNow 的服务器（开发模式）才能拨
+  let shifted: number | null | undefined
+  const dev = createServer(createApp({ db: openDb(':memory:'), secret: randomBytes(32), setNow: (target) => (shifted = target) }))
+  await new Promise<void>((resolve) => dev.listen(0, '127.0.0.1', resolve))
+  const url = `http://127.0.0.1:${(dev.address() as AddressInfo).port}/api/dev/clock`
+  const post = (body: unknown) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  assert.equal((await post({ now: 1234 })).status, 200)
+  assert.equal(shifted, 1234)
+  assert.equal((await post({ now: null })).status, 200)
+  assert.equal(shifted, null)
+  assert.equal((await post({ now: 'tomorrow' })).status, 400)
+  dev.close()
+})
+
 test('零散的工具函数', () => {
   assert.equal(leadingZeroBits(Uint8Array.from([0, 0, 0b00010000])), 19)
   assert.equal(leadingZeroBits(Uint8Array.from([0xff])), 0)

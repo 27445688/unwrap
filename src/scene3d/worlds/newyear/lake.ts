@@ -63,16 +63,18 @@ function buildFountains(low: boolean, dot: THREE.Texture, uniforms: Shared['unif
   geometry.setAttribute('aJet', new THREE.Float32BufferAttribute(jet, 4))
   geometry.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 2))
   const surge = { value: 0 }
+  const lift = { value: 0 }
   const points = new THREE.Points(
     geometry,
     new THREE.ShaderMaterial({
-      uniforms: { ...uniforms, uMap: { value: dot }, uSurge: surge },
+      uniforms: { ...uniforms, uMap: { value: dot }, uSurge: surge, uLift: lift },
       vertexShader: `
         attribute vec4 aJet;
         attribute vec2 aSeed;
         uniform float uTime;
         uniform float uScale;
         uniform float uSurge;
+        uniform float uLift;
         varying vec3 vColor;
         const float G = 22.0;
         void main() {
@@ -82,7 +84,7 @@ function buildFountains(low: boolean, dot: THREE.Texture, uniforms: Shared['unif
           float born = uTime - age;
           // 水柱一波一波地起伏，波绕着圈走
           float wave = 0.45 + 0.55 * (0.5 + 0.5 * sin(born * 0.9 + aJet.x * 3.0));
-          float tall = aJet.y * min(1.9, wave + uSurge);
+          float tall = aJet.y * clamp(wave + uSurge + uLift, 0.1, 1.9);
           float y = sqrt(2.0 * G * tall) * age - 0.5 * G * age * age;
           vec2 inward = -normalize(position.xz);
           vec2 drift = (inward * aJet.w + vec2(-inward.y, inward.x) * aSeed.y) * age * 2.2;
@@ -109,7 +111,7 @@ function buildFountains(low: boolean, dot: THREE.Texture, uniforms: Shared['unif
   )
   points.frustumCulled = false
   points.renderOrder = 3
-  return { points, surge }
+  return { points, surge, lift }
 }
 
 export function buildLake({ low, rng, dot, steady, beacons, uniforms }: Shared) {
@@ -198,6 +200,10 @@ export function buildLake({ low, rng, dot, steady, beacons, uniforms }: Shared) 
     /** 喷泉猛地蹿高一阵 */
     surge() {
       fountains.surge.value = 1
+    },
+    /** 喷泉整体的高低：负数压低（读秒时），正数抬高（节日当天） */
+    set lift(value: number) {
+      fountains.lift.value = value
     },
     update(dt: number) {
       fountains.surge.value *= Math.exp(-dt * 0.8)

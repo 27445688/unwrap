@@ -161,6 +161,138 @@
       0 0 2px rgb(0 0 0 / 0.5);
   }
 
+  /* 零点的倒数和祝福语占着屏幕的时候，首屏原有的文字先让开 */
+  .hero-content,
+  .hero-actions {
+    transition: opacity 500ms ease;
+  }
+
+  :root[data-zero] .hero-content,
+  :root[data-zero] .hero-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* ---------- 零点 ---------- */
+  .zero-layer {
+    position: fixed;
+    inset: 0;
+    /* 在页面之上、弹层之下 */
+    z-index: 40;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    /* 垫一层暗角，压在烟花上也看得清 */
+    background: radial-gradient(ellipse 70% 50% at 50% 46%, rgb(0 0 0 / 0.5), transparent 75%);
+    text-align: center;
+    pointer-events: none;
+    animation: fade-in 500ms ease both;
+  }
+
+  .zero-count,
+  .zero-title {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0 16px;
+  }
+
+  .zero-count-label {
+    color: var(--ink-muted);
+    font-size: clamp(15px, 2.2vw, 20px);
+    letter-spacing: 0.4em;
+    text-indent: 0.4em;
+    text-shadow: 0 1px 10px rgb(0 0 0 / 0.6);
+  }
+
+  .zero-dial {
+    position: relative;
+    display: grid;
+    width: clamp(220px, 46vmin, 430px);
+    aspect-ratio: 1;
+    margin-top: 10px;
+    place-items: center;
+  }
+
+  .zero-ring {
+    position: absolute;
+    inset: 0;
+    /* 从正上方起，顺时针走 */
+    transform: rotate(-90deg);
+  }
+
+  .zero-ring circle {
+    fill: none;
+    stroke-width: 1.2;
+  }
+
+  .zero-ring-track {
+    stroke: rgb(255 255 255 / 0.14);
+  }
+
+  .zero-ring-sweep {
+    stroke: var(--gold);
+    stroke-dasharray: 289.03;
+    stroke-linecap: round;
+    filter: drop-shadow(0 0 3px rgb(233 196 106 / 0.8));
+    animation: zero-sweep 1s linear both;
+  }
+
+  .zero-digit {
+    font-size: clamp(120px, 28vmin, 270px);
+    line-height: 1;
+    filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.6)) drop-shadow(0 0 40px rgb(233 196 106 / 0.45));
+    animation: zero-pop 1s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+
+  /* 开了“减少动态效果”：读秒的数字直接显示，不放大缩小 */
+  @media (prefers-reduced-motion: reduce) {
+    .zero-digit,
+    .zero-ring-sweep {
+      animation: none;
+    }
+  }
+
+  .zero-words {
+    display: flex;
+    gap: 0.04em;
+    font-size: clamp(60px, 16.5vw, 200px);
+    line-height: 1.15;
+  }
+
+  .zero-char {
+    display: inline-block;
+  }
+
+  .zero-date,
+  .zero-sub {
+    color: var(--gold-hi);
+    text-shadow: 0 1px 12px rgb(0 0 0 / 0.7);
+  }
+
+  .zero-date {
+    font-size: clamp(13px, 1.8vw, 18px);
+    letter-spacing: 0.5em;
+    text-indent: 0.5em;
+  }
+
+  .zero-sub {
+    margin-top: 4px;
+    font-size: clamp(14px, 2.4vw, 24px);
+    letter-spacing: 0.42em;
+    text-indent: 0.42em;
+  }
+
+  .zero-note {
+    margin-top: 18px;
+    padding: 8px 18px;
+    border: 1px solid color-mix(in srgb, var(--gold) 50%, transparent);
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.45);
+    font-size: 0.95rem;
+  }
+
   /* 首屏以下：场景仍在背后，但压暗到不干扰阅读 */
   .below-hero {
     position: relative;
@@ -348,6 +480,83 @@
     animation: shake 420ms ease;
   }
 
+  /* 到点了、还没拆的胶囊：卡片描一圈金边，图形轻轻晃着发光，等人来拆 */
+  .card-ready {
+    border-color: color-mix(in srgb, var(--gold) 55%, transparent);
+    box-shadow: 0 0 34px rgb(233 196 106 / 0.14);
+  }
+
+  .capsule-ready {
+    animation: capsule-ready 2.6s ease-in-out infinite;
+  }
+
+  /* ---------- 拆封 ---------- */
+  .unwrap-art {
+    transition: transform 200ms ease;
+  }
+
+  @media (hover: hover) {
+    .unwrap-art:not(:disabled):hover {
+      transform: scale(1.03);
+    }
+  }
+
+  /* 展开的信：米色的信纸，深色的墨水，一行行横线 */
+  .letter {
+    padding: 20px 22px 18px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, #fdf8ec, #f3e8cf);
+    box-shadow:
+      0 14px 40px rgb(0 0 0 / 0.4),
+      inset 0 0 0 1px rgb(120 90 50 / 0.14);
+    color: #3b2f22;
+    font-family: 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'STSong', 'SimSun', var(--ff-sans);
+    animation: letter-in 700ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+
+  .letter-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgb(120 90 50 / 0.22);
+    color: #8a6f4d;
+    font-family: var(--ff-sans);
+    font-size: 0.75rem;
+    letter-spacing: 0.06em;
+  }
+
+  .letter-to {
+    margin-top: 14px;
+    font-size: 1.05rem;
+    font-weight: 600;
+  }
+
+  .letter-body {
+    margin-top: 4px;
+    /* 每行下面一道横线，和行高对齐 */
+    background-image: repeating-linear-gradient(
+      180deg,
+      transparent 0,
+      transparent calc(2em - 1px),
+      rgb(120 90 50 / 0.16) calc(2em - 1px),
+      rgb(120 90 50 / 0.16) 2em
+    );
+    font-size: 1.02rem;
+    line-height: 2;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    /* 字像是刚写上去的：从第一行起一行行显出来 */
+    animation: letter-write 1500ms 380ms ease-out both;
+  }
+
+  .letter-foot {
+    margin-top: 12px;
+    color: #6b5539;
+    text-align: right;
+  }
+
   /* ---------- 弹层 ---------- */
   .dialog-root {
     position: fixed;
@@ -435,6 +644,40 @@
   }
 }
 
+/* 读秒的数字：猛地放大着出现，站定，再淡下去让位给下一个 */
+@keyframes zero-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+
+  22% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  75% {
+    opacity: 1;
+    transform: scale(0.97);
+  }
+
+  100% {
+    opacity: 0.25;
+    transform: scale(0.9);
+  }
+}
+
+/* 读秒的圆环：一秒走完一圈 */
+@keyframes zero-sweep {
+  from {
+    stroke-dashoffset: 0;
+  }
+
+  to {
+    stroke-dashoffset: 289.03;
+  }
+}
+
 @keyframes digit-in {
   from {
     opacity: 0;
@@ -473,6 +716,36 @@
 @keyframes bump {
   50% {
     transform: scale(1.35);
+  }
+}
+
+@keyframes capsule-ready {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 6px rgb(233 196 106 / 0.25));
+    transform: translateY(0) rotate(-2deg);
+  }
+
+  50% {
+    filter: drop-shadow(0 0 16px rgb(233 196 106 / 0.6));
+    transform: translateY(-4px) rotate(2deg);
+  }
+}
+
+@keyframes letter-in {
+  from {
+    opacity: 0;
+    transform: translateY(36px) scale(0.6) rotate(-4deg);
+  }
+}
+
+@keyframes letter-write {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+
+  to {
+    clip-path: inset(0 0 0 0);
   }
 }
 

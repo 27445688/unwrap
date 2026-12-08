@@ -11,10 +11,12 @@ const SPACING = 0.62
 const TRACK = 17.6
 const HOLDERS = 10
 
-/** 龙头：朝 +z。红脸、金角、白眼睛、两根翘起来的须 */
-function dragonHead(): THREE.Mesh {
-  const red = new THREE.Color(0.8, 0.07, 0.03)
-  const gold = new THREE.Color(0.9, 0.42, 0.04)
+// 颜色不能太亮：过亮的红经过色调映射会褪成粉色
+const RED = new THREE.Color(0.8, 0.07, 0.03)
+const GOLD = new THREE.Color(0.9, 0.42, 0.04)
+
+/** 龙头：朝 +z。脸是 red 那个颜色，角、须和下巴是 gold 那个颜色，白眼睛 */
+function dragonHead(red: THREE.Color, gold: THREE.Color): THREE.Mesh {
   const white = new THREE.Color(1, 1, 0.9)
   const black = new THREE.Color(0.02, 0.02, 0.02)
   const parts: THREE.BufferGeometry[] = [
@@ -52,15 +54,17 @@ function dragonHead(): THREE.Mesh {
   return new THREE.Mesh(mergeGeometries(parts), new THREE.MeshBasicMaterial({ vertexColors: true }))
 }
 
-export function buildDragon(dot: THREE.Texture) {
+/**
+ * 一条龙灯。golden：金龙（平时是红龙）；lead：出场时在跑道上领先多少，两条龙错开半圈才不会叠在一起
+ */
+export function buildDragon(dot: THREE.Texture, golden = false, lead = 0) {
   const group = new THREE.Group()
-  // 颜色不能太亮：过亮的红经过色调映射会褪成粉色
-  const red = new THREE.Color(0.8, 0.07, 0.03)
-  const gold = new THREE.Color(0.9, 0.42, 0.04)
+  const red = golden ? GOLD : RED
+  const gold = golden ? new THREE.Color(1, 0.72, 0.2) : GOLD
   const body = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial(), SEGMENTS)
   const fins = new THREE.InstancedMesh(new THREE.ConeGeometry(0.2, 0.75, 4), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 0.5, 0.06) }), SEGMENTS)
   for (let j = 0; j < SEGMENTS; j++) body.setColorAt(j, j % 3 === 2 ? gold : red)
-  const head = dragonHead()
+  const head = dragonHead(red, gold)
   const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.55, 14, 10), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2, 1.2) }))
   const halo = glowSprite(dot, 0xffd27a, 0.7, 4)
   pearl.add(halo)
@@ -68,7 +72,7 @@ export function buildDragon(dot: THREE.Texture) {
   // 举杆子的人，和他们手里的杆子（最后一个举的是龙珠）
   const dark = new THREE.MeshLambertMaterial({ color: 0x1a1210 })
   const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.05, 1, 5), dark, HOLDERS + 1)
-  const holders = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.27, 0.95, 2, 6).translate(0, 0.745, 0), new THREE.MeshLambertMaterial({ color: 0x6a1410 }), HOLDERS + 1)
+  const holders = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.27, 0.95, 2, 6).translate(0, 0.745, 0), new THREE.MeshLambertMaterial({ color: golden ? 0x7a5a14 : 0x6a1410 }), HOLDERS + 1)
   const faces = new THREE.InstancedMesh(new THREE.SphereGeometry(0.2, 8, 6).translate(0, 1.66, 0), new THREE.MeshLambertMaterial({ color: 0x6a4a36 }), HOLDERS + 1)
   body.frustumCulled = fins.frustumCulled = poles.frustumCulled = holders.frustumCulled = faces.frustumCulled = false
 
@@ -91,7 +95,7 @@ export function buildDragon(dot: THREE.Texture) {
     holders.setMatrixAt(index, matrix)
     faces.setMatrixAt(index, matrix)
   }
-  let travelled = 0
+  let travelled = lead
   let rush = 0
 
   return {
@@ -99,9 +103,9 @@ export function buildDragon(dot: THREE.Texture) {
     hit,
     /** 龙头此刻在哪里 */
     mouth: head.position,
-    /** 喝一声彩：龙跑得快一阵 */
-    cheer() {
-      rush = 1
+    /** 喝一声彩：龙跑得快一阵。power 越大跑得越久 */
+    cheer(power = 1) {
+      rush = Math.max(rush, power)
     },
     update(dt: number, t: number) {
       rush *= Math.exp(-dt * 0.6)

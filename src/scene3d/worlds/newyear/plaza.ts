@@ -9,9 +9,9 @@ import { EAVE_Y } from './tower'
 /**
  * 钟楼脚下的广场：石砌的圆岛、栏杆、路灯、缠着灯串的树、四面的“2027”灯牌、
  * 从钟楼拉下来的彩灯、看烟花的人群，和四盏把钟楼照亮的射灯。
- * steady 里的灯常亮，twinkle 里的灯各自明灭。
+ * steady 里的灯常亮，twinkle 里的灯各自明灭，signs 是灯牌上拼出“2027”的灯泡（零点前暗着，零点一到亮起来）。
  */
-export function buildPlaza(low: boolean, rng: () => number, dot: THREE.Texture, steady: GlowSpot[], twinkle: GlowSpot[]): THREE.Group {
+export function buildPlaza(low: boolean, rng: () => number, dot: THREE.Texture, steady: GlowSpot[], twinkle: GlowSpot[], signs: GlowSpot[]): THREE.Group {
   const group = new THREE.Group()
   const Y = GROUND
   const stone = new THREE.MeshStandardMaterial({ color: 0x4a4852, roughness: 0.9 })
@@ -85,7 +85,7 @@ export function buildPlaza(low: boolean, rng: () => number, dot: THREE.Texture, 
     const out = polar(angle, 1)
     const at = (x: number, y: number, lift: number) => center.clone().addScaledVector(right, x).addScaledVector(out, lift).setY(center.y + y)
     for (const [col, row] of dots) {
-      steady.push({ p: at((col - (cols - 1) / 2) * pitch, (5 - row) * pitch, 0.2), color: 0xffc860, size: 0.85 })
+      signs.push({ p: at((col - (cols - 1) / 2) * pitch, (5 - row) * pitch, 0.2), color: 0xffc860, size: 0.85 })
     }
     // 板子四周一圈闪烁的小灯
     for (let x = -wide / 2; x <= wide / 2 + 0.01; x += wide / 26) {

@@ -19,13 +19,14 @@ const production = process.env.NODE_ENV === 'production'
 const dataDir = resolve(process.env.DATA_DIR ?? 'data')
 mkdirSync(dataDir, { recursive: true })
 
-let now = Date.now
+// 服务器的“现在”比真实时间快多少毫秒。生产环境永远是 0；开发时可以用 FAKE_NOW 或页面上的“拨时间”面板改
+let shift = 0
 if (!production && process.env.FAKE_NOW) {
-  const shift = Date.parse(process.env.FAKE_NOW) - Date.now()
+  shift = Date.parse(process.env.FAKE_NOW) - Date.now()
   if (Number.isNaN(shift)) throw new Error('FAKE_NOW 不是合法的时间')
-  now = () => Date.now() + shift
   console.log(`[开发] 服务器时间定在 ${process.env.FAKE_NOW}`)
 }
+const now = () => Date.now() + shift
 
 // 站长自己追加的屏蔽词：数据目录下的 blocklist.txt，一行一个
 const extraWords = join(dataDir, 'blocklist.txt')
@@ -43,6 +44,12 @@ const app = createApp({
   staticDir: existsSync(staticDir) ? staticDir : undefined,
   secureCookies: production,
   blocklist,
+  setNow: production
+    ? undefined
+    : (target) => {
+        shift = target === null ? 0 : target - Date.now()
+        console.log(`[开发] 服务器时间拨到 ${new Date(now()).toISOString()}`)
+      },
 })
 
 const port = Number(process.env.PORT ?? 8787)

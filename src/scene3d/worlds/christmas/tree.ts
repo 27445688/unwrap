@@ -419,6 +419,12 @@ export class LightString {
   mode = 0
   /** 被点到之后短暂地全部亮起 */
   boost = 0
+  /** 整体亮度。零点前的最后几秒，灯暗下去 */
+  dim = 1
+  /** 从树脚往上亮到哪里了（0 到 1）。零点那一刻，灯盘旋着从树脚一路亮到树顶 */
+  reveal = 1
+  /** 节日当天：流光溢彩，不理会访客选的模式 */
+  festive = false
   private bulbs: THREE.InstancedMesh
   private glow: THREE.Points
   private glowColor: Float32Array
@@ -516,11 +522,19 @@ export class LightString {
     let b = 0
     for (let i = 0; i < count; i++) {
       let level: number
-      if (this.mode === 0) level = 0.1 + 0.9 * Math.pow(0.5 + 0.5 * Math.sin(t * this.speed[i] + this.phase[i]), 2.2)
+      if (this.festive) {
+        // 一道道光追着往上跑，中间夹着零星的闪光
+        level = 0.3 + 0.7 * Math.pow(0.5 + 0.5 * Math.sin(i * 0.45 - t * 6.5), 2)
+        if (Math.sin(t * this.speed[i] * 3 + this.phase[i]) > 0.93) level += 0.5
+      } else if (this.mode === 0) level = 0.1 + 0.9 * Math.pow(0.5 + 0.5 * Math.sin(t * this.speed[i] + this.phase[i]), 2.2)
       else if (this.mode === 1) level = 0.06 + 0.94 * Math.pow(0.5 + 0.5 * Math.sin(i * 0.3 - t * 4.2), 3)
       else if (this.mode === 2) level = 0.12 + 0.88 * (0.5 + 0.5 * Math.sin(t * 1.5 + ((i % BULB_COLORS.length) * TAU) / BULB_COLORS.length))
       else level = 0.85
       level = Math.min(1.25, level + this.boost)
+      // 还没亮到的不亮；正在点亮的那一小段格外亮
+      if (i > this.reveal * count) level = 0
+      else if (this.reveal < 1 && i > (this.reveal - 0.05) * count) level = 1.7
+      level *= this.dim
       const base = this.base[i]
       this.bulbs.setColorAt(i, this.color.copy(base).multiplyScalar(0.25 + level * 3.2))
       this.glowColor[i * 3] = base.r * level * 0.4

@@ -320,10 +320,14 @@ export function buildPagoda(steady: GlowSpot[]) {
     ring() {
       flash = 1
     },
+    /** 读秒：灯带轻轻亮一下 */
+    tick() {
+      flash = Math.max(flash, 0.35)
+    },
     update(dt: number) {
       flash *= Math.exp(-dt * 1.4)
-      led.color.setRGB(1.9 + flash * 5, 1.35 + flash * 3.4, 0.55 + flash * 1.6)
-      bays.emissiveIntensity = 0.9 + flash * 1.2
+      led.color.setRGB(1.9 + flash * 2.2, 1.35 + flash * 1.5, 0.55 + flash * 0.7)
+      bays.emissiveIntensity = 0.9 + flash * 0.5
     },
   }
 }

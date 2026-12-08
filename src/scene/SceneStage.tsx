@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import type { HolidayId } from '../lib/holidays'
+import { holidayOf, type HolidayId } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
 import { has3D } from '../scene3d/loaders'
 import type { Stage3D } from '../scene3d/stage'
@@ -72,7 +72,12 @@ function Scene3D({
   useEffect(() => {
     const current = stage.current
     if (!ready || !current) return
-    if (holiday) setActiveScene(current)
+    if (holiday) {
+      // 场景要知道离零点还有多久、今天是不是这个节日
+      const { startMs, endMs } = holidayOf(holiday)
+      current.setSchedule(startMs, endMs)
+      setActiveScene(current)
+    }
     current.show(holiday).catch(() => fail())
   }, [holiday, ready])
 

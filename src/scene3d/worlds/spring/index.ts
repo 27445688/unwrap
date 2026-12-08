@@ -1,15 +1,31 @@
 import * as THREE from 'three'
 import { emitSceneEvent } from '../../../scene/events'
 import { seeded } from '../../../scene/util'
-import { SnowField, TAU, cloudLayer, disposeScene, glowPoints, glowSprite, gradientDome, polar, starField, type GlowSpot } from '../../common'
-import { BurstLights, Fireworks3D, type FireworkKind } from '../../fireworks'
+import {
+  Cues,
+  SnowField,
+  Sparks,
+  TAU,
+  cloudLayer,
+  disposeScene,
+  gainOf,
+  glowPoints,
+  glowSprite,
+  gradientDome,
+  polar,
+  shapeDots,
+  starField,
+  textDots,
+  type GlowSpot,
+} from '../../common'
+import { BurstLights, Fireworks3D, patternSize, type FireworkKind } from '../../fireworks'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import { mountainTexture, softDot } from '../../textures'
 import { makeWater } from '../../water'
 import { buildDragon } from './dragon'
 import { buildIsland } from './island'
 import { buildLake } from './lake'
-import { GROUND, ORBIT, SHORE, TERRACE } from './layout'
+import { GROUND, ISLAND, ORBIT, SHORE, TERRACE } from './layout'
 import { buildPagoda } from './pagoda'
 import { buildTown } from './town'
 
@@ -133,10 +149,15 @@ export default function createSpring(env: WorldEnv): World {
   const pagoda = buildPagoda(steady)
   const island = buildIsland(env.low, rng, steady, twinkle, pagoda.eaveTips)
   const dragon = buildDragon(dot)
+  // 第二条是金龙：零点一到才出场，节日当天两条龙一起绕着塔跑
+  const goldDragon = buildDragon(dot, true, 55)
+  goldDragon.group.visible = false
   const lake = buildLake({ low: env.low, rng, dot, steady, uniforms })
-  scene.add(pagoda.group, island.group, dragon.group, buildTown({ low: env.low, rng, steady, twinkle }), lake.group)
+  scene.add(pagoda.group, island.group, dragon.group, goldDragon.group, buildTown({ low: env.low, rng, steady, twinkle }), lake.group)
   scene.add(makeWater(1000, 1000, 0x0b0303, time, env.low))
-  scene.add(glowPoints(steady, dot, uniforms), glowPoints(twinkle, dot, uniforms, 0.6))
+  const lanternLights = glowPoints(steady, dot, uniforms)
+  const lanternGain = gainOf(lanternLights)
+  scene.add(lanternLights, glowPoints(twinkle, dot, uniforms, 0.6))
 
   // ---------- 近处垂下来的大灯笼：挂在“眼前”，跟着镜头走 ----------
   const lanternRed = new THREE.MeshStandardMaterial({ color: 0xd92a16, roughness: 0.55, emissive: 0xff2a10, emissiveIntensity: 1.1 })
@@ -184,7 +205,10 @@ export default function createSpring(env: WorldEnv): World {
   // ---------- 孔明灯 ----------
   const drifting = env.low ? 30 : 64
   const released = 30
-  const skyLanterns = skyLanternMesh(drifting + released)
+  /** 零点时一齐放飞的那一批 */
+  const mass = env.low ? 70 : 190
+  const capacity = drifting + released + mass
+  const skyLanterns = skyLanternMesh(capacity)
   /** 孔明灯从哪里升起来：湖面上随便哪里，但让开镜头绕行的那一圈，免得一盏灯糊在眼前 */
   const adrift = (random: () => number, y: number) => polar(random() * TAU, random() < 0.55 ? 20 + random() * 62 : ORBIT + 20 + random() * 60, y)
   const floaters = Array.from({ length: drifting }, () => ({
@@ -194,7 +218,7 @@ export default function createSpring(env: WorldEnv): World {
     size: 0.8 + rng() * 0.7,
   }))
   const lanternGlow = glowPoints(
-    Array.from({ length: drifting + released }, () => ({ p: new THREE.Vector3(0, -50, 0), color: 0xff7a2a, size: 4.6 })),
+    Array.from({ length: capacity }, () => ({ p: new THREE.Vector3(0, -50, 0), color: 0xff7a2a, size: 4.6 })),
     dot,
     uniforms,
   )
@@ -205,7 +229,9 @@ export default function createSpring(env: WorldEnv): World {
   const flashes = new BurstLights(env.low ? 2 : 3, 300)
   fireworks.onBurst = (x, y, z, color) => flashes.flash(x, y, z, color, 1100)
   const snow = new SnowField(env.low ? 500 : 1100, new THREE.Vector3(60, 36, 60), dot)
-  scene.add(fireworks.sparks.points, ...flashes.lights, snow.points)
+  // 鞭炮炸起来的红纸屑
+  const paper = new Sparks(env.low ? 500 : 1400, dot, false)
+  scene.add(fireworks.sparks.points, paper.points, ...flashes.lights, snow.points)
 
   const from = new THREE.Vector3()
   const to = new THREE.Vector3()
@@ -219,12 +245,81 @@ export default function createSpring(env: WorldEnv): World {
     to.y = THREE.MathUtils.clamp(to.y, 36, 96)
     return to
   }
+  /** 在画面上的一点放一发拼图案的烟花。share 是图案的高度占画面高度的几成 */
+  const launchPattern = (camera: THREE.PerspectiveCamera, x: number, y: number, dots: [number, number][], share: number, color: number) => {
+    const target = skyPoint(camera, x, y, 200)
+    from.set(target.x, 0.6, target.z)
+    fireworks.launchPattern(from, target, dots, camera, patternSize(camera, 200, dots, share), new THREE.Color(color).multiplyScalar(1.35))
+  }
+  /** 一排齐射：同一种花型，从左到右依次炸开。返回值是给时间表用的 */
+  const volley = (camera: THREE.PerspectiveCamera, at: number, kind: FireworkKind, shells: number, height: number, scale: number): [number, () => void][] =>
+    Array.from({ length: shells }, (_, i) => [
+      at + i * 0.22,
+      () => launch(skyPoint(camera, ((i + 0.5) / shells) * 1.6 - 0.8, height + Math.sin((i / Math.max(1, shells - 1)) * Math.PI) * 0.16, 200), scale, kind),
+    ])
   let launchIn = 1
   let volleyIn = 9
-  const queue: { at: number; x: number; y: number; kind: FireworkKind }[] = []
+  /** 正在放的一排齐射 */
+  let salvo: Cues | null = null
   const volleyKinds: FireworkKind[] = ['chrysanthemum', 'willow', 'palm', 'peony', 'crackle']
   const gold = new THREE.Color(1.9, 1.3, 0.5)
   const fire = new THREE.Color(2.2, 1, 0.3)
+  const scarlet = new THREE.Color(0.85, 0.08, 0.04)
+
+  // ---------- 零点 ----------
+  /** 最后十秒的“屏住呼吸”有多深、终场的余兴还剩多少（都是 0 到 1） */
+  let hush = 0
+  let glory = 0
+  let cues: Cues | null = null
+  let view: THREE.PerspectiveCamera | null = null
+  let lastDigit = 0
+  /** 塔檐上的金雨还要下多久、岛上的铁花还要打多久 */
+  let rainLeft = 0
+  let ironLeft = 0
+  /** 节日当天隔一阵自己响一挂鞭炮 */
+  let crackerIn = 12
+  const sans = "'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif"
+  const patterns = {
+    fu: textDots('福', 600, sans, 17),
+    chun: textDots('春', 600, sans, 17),
+    words: [...'新春快乐'].map((char) => textDots(char, 600, sans, 16)),
+    heart: shapeDots('heart'),
+  }
+  /** 敲一下钟：满塔的灯带一亮，一圈金色的火星从塔身荡开 */
+  const toll = () => {
+    pagoda.ring()
+    const count = env.low ? 36 : 72
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * TAU
+      fireworks.sparks.emit(spot.set(0, GROUND + TERRACE + 10, 0), Math.sin(a) * 20, Math.random() * 3, Math.cos(a) * 20, gold, 0.8, 0.4, 0.9, 1, 1.4)
+    }
+  }
+  /** 点一挂鞭炮，红纸屑炸得满地都是 */
+  const crack = (n: number) => {
+    if (!island.crackers.light(n)) return false
+    const at = island.crackers.hits[n].position
+    for (let i = 0; i < (env.low ? 50 : 120); i++) {
+      const a = Math.random() * TAU
+      const v = 1 + Math.random() * 5
+      paper.emit(at, Math.cos(a) * v, 2 + Math.random() * 7, Math.sin(a) * v, scarlet, 0.95, 0.16 + Math.random() * 0.14, 2 + Math.random() * 2.2, 4.5, 1.6)
+    }
+    return true
+  }
+  /** 一齐放飞 count 盏孔明灯：从岛上、湖面上和岸边升起来 */
+  const releaseLanterns = (count: number) => {
+    for (let i = 0; i < count && floaters.length < capacity; i++) {
+      // 让开镜头绕行的那一圈：离镜头太近的灯会糊住半个画面
+      const where = Math.random()
+      const r = where < 0.3 ? ISLAND - 4 + Math.random() * 3 : where < 0.75 ? ISLAND + 6 + Math.random() * 30 : SHORE + 2 + Math.random() * 5
+      floaters.push({ p: polar(Math.random() * TAU, r, 2 + Math.random() * 3), rise: 1.5 + Math.random() * 1.6, phase: Math.random() * TAU, size: 0.8 + Math.random() * 0.5 })
+    }
+  }
+  /** 龙嘴里喷出一把火星 */
+  const breathe = (which: typeof dragon) => {
+    for (let i = 0; i < (env.low ? 24 : 46); i++) {
+      fireworks.sparks.emit(which.mouth, (Math.random() - 0.5) * 9, 2 + Math.random() * 7, (Math.random() - 0.5) * 9, i % 3 ? fire : gold, 1, 0.3, 0.5 + Math.random() * 0.7, 6, 1.5)
+    }
+  }
 
   const matrix = new THREE.Matrix4()
   const still = new THREE.Quaternion()
@@ -279,38 +374,76 @@ export default function createSpring(env: WorldEnv): World {
       starUniforms.uPixelRatio.value = ctx.pixelRatio
       clouds.rotation.y = t * 0.0025
       ctx.camera.getWorldDirection(forward)
+      view = ctx.camera
+
+      // ---- 零点前后的气氛 ----
+      // 最后十秒屏住呼吸：烟花停了，满城的灯笼暗下去，龙灯慢下来，只有塔上的灯带随着读秒一下一下地亮
+      hush += ((ctx.countdown !== null ? 1 : 0) - hush) * Math.min(1, dt * 2.5)
+      cues?.update(dt)
+      salvo?.update(dt)
+      glory = cues?.running ? 1 : Math.max(0, glory - dt / 10)
+      const lively = Math.max(glory, ctx.party ? 0.5 : 0)
+      const digit = ctx.countdown === null ? 0 : Math.ceil(ctx.countdown)
+      if (digit !== lastDigit) {
+        lastDigit = digit
+        if (digit) pagoda.tick()
+      }
+      lanternGain.value = (1 - 0.7 * hush) * (1 + 0.45 * lively)
+      // 金龙在零点出场，节日当天一直在
+      goldDragon.group.visible = glory > 0 || ctx.party
 
       pagoda.update(dt)
-      dragon.update(dt, t)
+      const pace = dt * (1 - 0.85 * hush)
+      dragon.update(pace, t)
+      if (goldDragon.group.visible) goldDragon.update(pace, t)
       lake.update(dt, t)
       island.crackers.update(dt, fireworks.sparks)
+      paper.update(dt, ctx.pointScale)
 
-      if (!ctx.quiet && dt > 0) {
+      if (!ctx.quiet && dt > 0 && hush < 0.3 && !cues?.running) {
+        // 零星的烟花和隔一阵的一排齐射。节日当天放得更勤，隔一阵还自己响一挂鞭炮
         launchIn -= dt
         if (launchIn <= 0) {
           launch(skyPoint(ctx.camera, Math.random() * 1.8 - 0.9, 0.15 + Math.random() * 0.75, 140 + Math.random() * 100), 1.3 + Math.random() * 0.8)
-          launchIn = (0.8 + Math.random() * 1.5) * (env.low ? 1.6 : 1)
+          launchIn = (0.8 + Math.random() * 1.5) * (env.low ? 1.6 : 1) * (ctx.party ? 0.6 : 1)
         }
         volleyIn -= dt
         if (volleyIn <= 0) {
-          const kind = volleyKinds[Math.floor(Math.random() * volleyKinds.length)]
-          const shells = env.low ? 3 : 5
-          const height = 0.4 + Math.random() * 0.3
-          for (let i = 0; i < shells; i++) queue.push({ at: t + i * 0.25, x: ((i + 0.5) / shells) * 1.6 - 0.8, y: height + Math.sin((i / (shells - 1)) * Math.PI) * 0.16, kind })
-          volleyIn = 14 + Math.random() * 9
+          salvo = new Cues(volley(ctx.camera, 0, volleyKinds[Math.floor(Math.random() * volleyKinds.length)], env.low ? 3 : 5, 0.4 + Math.random() * 0.3, 1.7))
+          salvo.start()
+          volleyIn = (14 + Math.random() * 9) * (ctx.party ? 0.6 : 1)
         }
-        while (queue.length && queue[0].at <= t) {
-          const shell = queue.shift()!
-          launch(skyPoint(ctx.camera, shell.x, shell.y, 200), 1.7, shell.kind)
+        if (ctx.party) {
+          crackerIn -= dt
+          if (crackerIn <= 0) {
+            crackerIn = 22 + Math.random() * 16
+            crack(Math.random() < 0.5 ? 0 : 1)
+          }
+        }
+      }
+      if (dt > 0) {
+        // 塔檐上淌下来的金雨
+        if (rainLeft > 0) {
+          rainLeft -= dt
+          pagoda.eaveTips.forEach((tip, k) => {
+            if (!env.low || (k + Math.round(t * 30)) % 2) fireworks.curtain(tip, pagoda.eaveTips[(k + 1) % pagoda.eaveTips.length], gold, 1)
+          })
+        }
+        // 打铁花：岛上四处轮流泼起一树金色的火星
+        if (ironLeft > 0) {
+          ironLeft -= dt
+          for (let k = 0; k < 4; k++) {
+            if (Math.sin(t * 1.9 + k * 1.57) > 0.25) fireworks.spout(spot.copy(polar(Math.PI / 4 + (k / 4) * TAU, 20.6, GROUND + 0.4)), gold, 16, env.low ? 1 : 2)
+          }
         }
       }
       fireworks.update(dt, ctx.pointScale)
       flashes.update(dt)
-      snow.update(dt, t, 0.3 + ctx.wind * 0.02, 0.1, 0.7, ctx.camera.position, ctx.pointScale)
+      snow.update(dt, t, 0.3 + ctx.wind * 0.02, 0.1, 0.7 - 0.45 * hush, ctx.camera.position, ctx.pointScale)
 
-      // 孔明灯慢慢往上飘，飘高了的回到湖边重新放
+      // 孔明灯慢慢往上飘，飘高了的回到湖边重新放。读秒的时候也慢下来
       floaters.forEach((f, i) => {
-        f.p.y += f.rise * dt
+        f.p.y += f.rise * dt * (1 - 0.7 * hush)
         f.p.x += Math.sin(t * 0.3 + f.phase) * 0.3 * dt
         if (f.p.y > 120 && i < drifting) f.p.copy(adrift(Math.random, 3))
         skyLanterns.setMatrixAt(i, matrix.compose(f.p, still, size.setScalar(f.size)))
@@ -318,7 +451,7 @@ export default function createSpring(env: WorldEnv): World {
       })
       // 访客放的那几盏飘出视野就收走
       while (floaters.length > drifting && floaters[drifting].p.y > 150) floaters.splice(drifting, 1)
-      for (let i = floaters.length; i < drifting + released; i++) glowAt.setY(i, -50)
+      for (let i = floaters.length; i < capacity; i++) glowAt.setY(i, -50)
       skyLanterns.count = floaters.length
       skyLanterns.instanceMatrix.needsUpdate = true
       glowAt.needsUpdate = true
@@ -350,25 +483,20 @@ export default function createSpring(env: WorldEnv): World {
       // 点鞭炮：噼里啪啦炸一挂
       const cracker = ray.intersectObjects(island.crackers.hits, false)[0]
       if (cracker) {
-        if (island.crackers.light(island.crackers.hits.indexOf(cracker.object as THREE.Mesh))) emitSceneEvent({ type: 'notice', text: '噼里啪啦——爆竹声中一岁除' })
+        if (crack(island.crackers.hits.indexOf(cracker.object as THREE.Mesh))) emitSceneEvent({ type: 'notice', text: '噼里啪啦——爆竹声中一岁除' })
         return
       }
       // 点龙头：龙跑快一阵，嘴里喷出一把火星
-      if (ray.intersectObject(dragon.hit, false).length) {
-        dragon.cheer()
-        for (let i = 0; i < 46; i++) {
-          fireworks.sparks.emit(dragon.mouth, (Math.random() - 0.5) * 9, 2 + Math.random() * 7, (Math.random() - 0.5) * 9, i % 3 ? fire : gold, 1, 0.3, 0.5 + Math.random() * 0.7, 6, 1.5)
-        }
+      for (const which of [dragon, goldDragon]) {
+        if (!which.group.visible || !ray.intersectObject(which.hit, false).length) continue
+        which.cheer()
+        breathe(which)
         emitSceneEvent({ type: 'notice', text: '好——龙灯舞起来了' })
         return
       }
       // 点塔：敲一下钟
       if (ray.intersectObject(pagoda.hull, false).length) {
-        pagoda.ring()
-        for (let i = 0; i < 90; i++) {
-          const a = (i / 90) * TAU
-          fireworks.sparks.emit(spot.set(0, GROUND + TERRACE + 10, 0), Math.sin(a) * 20, Math.random() * 3, Math.cos(a) * 20, gold, 1, 0.6, 1, 1, 1.4)
-        }
+        toll()
         emitSceneEvent({ type: 'notice', text: '咚——新年的钟声敲响了' })
         return
       }
@@ -384,7 +512,7 @@ export default function createSpring(env: WorldEnv): World {
       const reach = direction.y < -0.001 ? -origin.y / direction.y : 150
       spot.copy(origin).addScaledVector(direction, Math.min(reach, 170))
       if (Math.hypot(spot.x, spot.z) > SHORE) return
-      if (floaters.length >= drifting + released) floaters.splice(drifting, 3)
+      if (floaters.length >= capacity) floaters.splice(drifting, 3)
       for (let i = 0; i < 3; i++) {
         floaters.push({
           p: new THREE.Vector3(spot.x + (Math.random() - 0.5) * 8, 1.5 + i * 2, spot.z + (Math.random() - 0.5) * 8),
@@ -393,6 +521,70 @@ export default function createSpring(env: WorldEnv): World {
           size: 1 + Math.random() * 0.5,
         })
       }
+    },
+
+    finale() {
+      const camera = view
+      if (!camera) return
+      const few = env.low ? 0.5 : 1
+      const list: [number, () => void][] = [
+        // 零点整：钟声响起，满城的灯笼一齐亮起来，两挂鞭炮同时点着，金龙出场
+        [
+          0,
+          () => {
+            glory = 1
+            rainLeft = 0
+            ironLeft = 0
+            toll()
+            crack(0)
+            crack(1)
+            dragon.cheer(3)
+            goldDragon.cheer(3)
+            breathe(dragon)
+            for (const lantern of hanging) lantern.speed += Math.random() < 0.5 ? 0.22 : -0.22
+            releaseLanterns(Math.round(mass * 0.25))
+          },
+        ],
+        // 塔檐上淌下金雨，岛上打起铁花
+        [1, () => (rainLeft = 11)],
+        [2.5, () => (ironLeft = 14)],
+        // 天上拼出来的“福”和“春”
+        [1.6, () => launchPattern(camera, 0, 0.56, patterns.fu, 0.26, 0xffc83d)],
+        [9.5, () => launchPattern(camera, 0, 0.58, patterns.chun, 0.26, 0xff4530)],
+        ...volley(camera, 5.5, 'peony', Math.round(6 * few) + 1, 0.42, 1.9),
+        ...volley(camera, 13, 'willow', Math.round(6 * few) + 1, 0.46, 1.9),
+        ...volley(camera, 19, 'crackle', Math.round(7 * few) + 1, 0.4, 2),
+        ...volley(camera, 25.5, 'palm', Math.round(7 * few) + 1, 0.44, 2),
+        ...volley(camera, 30, 'chrysanthemum', Math.round(8 * few) + 1, 0.4, 2.1),
+        [27, () => launchPattern(camera, 0.45, 0.62, patterns.heart, 0.18, 0xff3b7a)],
+        [38, () => launchPattern(camera, 0, 0.58, patterns.fu, 0.28, 0xffc83d)],
+        [45, () => (volleyIn = 7)],
+      ]
+      // 钟敲十二下
+      for (let k = 1; k < 12; k++) list.push([k, toll])
+      // 孔明灯一批一批地放飞，满天都是
+      for (let k = 1; k <= 6; k++) list.push([k * 2.2, () => releaseLanterns(Math.round(mass * 0.125))])
+      // 鞭炮一挂接一挂；两条龙轮流喷火
+      for (const at of [10.5, 21, 32]) list.push([at, () => void crack(0)], [at + 0.8, () => void crack(1)])
+      for (let at = 3; at < 36; at += 3) list.push([at, () => breathe(at % 6 ? goldDragon : dragon)])
+      // “新春快乐”：宽屏上四个字一字排开，手机上一个字一个字地放
+      patterns.words.forEach((dots, i) => {
+        if (env.low) list.push([15.5 + i * 1.5, () => launchPattern(camera, 0, 0.6, dots, 0.2, 0xffc83d)])
+        else list.push([16 + i * 0.3, () => launchPattern(camera, (i - 1.5) * 0.36, 0.62, dots, 0.15, 0xffc83d)])
+      })
+      // 满天零星的烟花，越到后面越密
+      for (let at = 2; at < 33; at += (at < 20 ? 0.8 : 0.5) / few) {
+        list.push([at + Math.random() * 0.3, () => launch(skyPoint(camera, Math.random() * 1.9 - 0.95, 0.15 + Math.random() * 0.8, 140 + Math.random() * 100), 1.3 + Math.random() * 0.8)])
+      }
+      // 压轴：四秒里几十发红的金的一齐升空
+      for (let i = 0; i < Math.round(30 * few); i++) {
+        list.push([
+          33.5 + Math.random() * 4,
+          () => launch(skyPoint(camera, Math.random() * 1.9 - 0.95, 0.2 + Math.random() * 0.75, 150 + Math.random() * 90), 1.8 + Math.random() * 0.6, i % 3 ? 'chrysanthemum' : i % 2 ? 'willow' : 'peony'),
+        ])
+      }
+      cues = new Cues(list)
+      cues.start()
     },
 
     dispose() {

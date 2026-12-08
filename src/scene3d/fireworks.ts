@@ -37,8 +37,33 @@ interface Head {
   flicker: 0 | 1 | 2
   /** 熄灭时再炸出几粒小火星 */
   pop: boolean
-  /** 还在升空的弹体：寿命到了就炸开，炸多大、什么花型 */
-  shell: { scale: number; kind: FireworkKind | null } | null
+  /** 还在升空的弹体：寿命到了就炸开，炸多大、什么花型（或者拼成什么图案） */
+  shell: { scale: number; kind: FireworkKind | null; pattern: Pattern | null } | null
+}
+
+/** 拼图案的烟花：炸开后每粒火星飞到图案上自己的位置停住 */
+interface Pattern {
+  /** 图案上的点，中心为原点，y 向上 */
+  dots: readonly [x: number, y: number][]
+  /** 图案朝着谁：一般是镜头的右方和上方，这样图案正对着看的人 */
+  right: THREE.Vector3
+  up: THREE.Vector3
+  /** 图案上 1 个单位合世界里多大 */
+  size: number
+  /** 每粒火星多大：相邻两点间距的一半多一点。再大，点和点就糊成一片，认不出字了 */
+  dot: number
+  color: THREE.Color | null
+}
+
+/**
+ * 拼图案的烟花该多大（图案上 1 个单位合世界里多少）：在离镜头 distance 远的地方，
+ * 让图案的高度占画面高度的 share，但宽度不超过画面宽度的三分之二（镜头在慢慢转，要给它留出漂移的余地）
+ */
+export function patternSize(camera: THREE.PerspectiveCamera, distance: number, dots: readonly [number, number][], share: number): number {
+  let half = 0.01
+  for (const [x] of dots) half = Math.max(half, Math.abs(x))
+  const viewHalf = distance * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+  return Math.min(share * viewHalf, (0.66 * viewHalf * camera.aspect) / half)
 }
 
 /** 三维的烟花：每粒火星每帧在身后留下一粒很快熄灭的光点，连起来就是拖尾 */
@@ -82,8 +107,46 @@ export class Fireworks3D {
       size: 0.34 * Math.sqrt(scale),
       flicker: 0,
       pop: false,
-      shell: { scale, kind },
+      shell: { scale, kind, pattern: null },
     })
+  }
+
+  /**
+   * 放一发拼图案的烟花：在 to 炸开，拼出 dots 的形状，正对着镜头。
+   * size 是图案上 1 个单位合世界里多大；color 不给就从调色板里随机挑
+   */
+  launchPattern(from: THREE.Vector3, to: THREE.Vector3, dots: readonly [number, number][], camera: THREE.Camera, size: number, color: THREE.Color | null = null) {
+    this.launch(from, to, 1.6)
+    // 相邻两点的间距：拿前几十个点两两比一下，取最近的
+    let pitch = Infinity
+    for (let i = 0; i < Math.min(dots.length, 48); i++) {
+      for (let j = i + 1; j < Math.min(dots.length, 48); j++) {
+        const d = Math.hypot(dots[i][0] - dots[j][0], dots[i][1] - dots[j][1])
+        if (d > 1e-4 && d < pitch) pitch = d
+      }
+    }
+    this.heads[this.heads.length - 1].shell!.pattern = {
+      dots,
+      right: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0),
+      up: new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1),
+      size,
+      dot: THREE.MathUtils.clamp(pitch * size * 0.55, 0.6, 2.4),
+      color,
+    }
+  }
+
+  /** 一颗不炸开的彗星：拖着一条粗尾巴飞出去，落下来熄灭。钟楼、塔檐上喷出来的焰火用它 */
+  comet(from: THREE.Vector3, vx: number, vy: number, vz: number, color: THREE.Color, ttl: number) {
+    if (this.heads.length >= this.maxHeads) return
+    this.heads.push({ x: from.x, y: from.y, z: from.z, vx, vy, vz, life: 0, ttl, color, drag: 0.25, gravity: 9, trail: 0.7, size: 0.55, flicker: 1, pop: false, shell: null })
+  }
+
+  /** 一道往下淌的火瀑布：从 a 到 b 这条线上洒下火星。每帧调用一次 */
+  curtain(a: THREE.Vector3, b: THREE.Vector3, color: THREE.Color, count: number) {
+    for (let i = 0; i < count; i++) {
+      this.at.lerpVectors(a, b, Math.random())
+      this.sparks.emit(this.at, (Math.random() - 0.5) * 0.8, -Math.random() * 2, (Math.random() - 0.5) * 0.8, color, 0.9, 0.3, 1.5 + Math.random() * 1.1, 7, 1.1)
+    }
   }
 
   /** 地上的喷花：往上喷一小把火星。每帧调用一次就是一棵火树 */
@@ -105,6 +168,37 @@ export class Fireworks3D {
         0.5,
       )
     }
+  }
+
+  private explodePattern(x: number, y: number, z: number, pattern: Pattern) {
+    const color = pattern.color ?? this.palette[Math.floor(Math.random() * this.palette.length)]
+    // 阻力让火星越飞越慢，最后停在离中心“初速 ÷ 阻力”远的地方：按图案上的位置给初速
+    const drag = 2.6
+    // 图案缺一块就认不出来了，所以不受火星数量上限的限制
+    for (let i = 0; i < pattern.dots.length; i++) {
+      const [dx, dy] = pattern.dots[i]
+      const { right, up, size } = pattern
+      this.heads.push({
+        x,
+        y,
+        z,
+        vx: (right.x * dx + up.x * dy) * size * drag,
+        vy: (right.y * dx + up.y * dy) * size * drag + 1.2,
+        vz: (right.z * dx + up.z * dy) * size * drag,
+        life: 0,
+        ttl: 2.9 + Math.random() * 0.5,
+        color,
+        drag,
+        gravity: 1.1,
+        trail: 0.24,
+        size: pattern.dot,
+        flicker: 1,
+        pop: false,
+        shell: null,
+      })
+    }
+    this.sparks.emit(this.at.set(x, y, z), 0, 0, 0, this.white, 0.7, 7, 0.18, 0, 0)
+    this.onBurst?.(x, y, z, color)
   }
 
   private explode(x: number, y: number, z: number, scale: number, kind: FireworkKind) {
@@ -237,7 +331,9 @@ export class Fireworks3D {
       if (h.life >= h.ttl) {
         heads[i] = heads[heads.length - 1]
         heads.pop()
-        if (h.shell) {
+        if (h.shell?.pattern) {
+          this.explodePattern(h.x, h.y, h.z, h.shell.pattern)
+        } else if (h.shell) {
           this.explode(h.x, h.y, h.z, h.shell.scale, h.shell.kind ?? KINDS[Math.floor(Math.random() * KINDS.length)])
         } else if (h.pop) {
           at.set(h.x, h.y, h.z)

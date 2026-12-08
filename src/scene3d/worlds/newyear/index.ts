@@ -2,8 +2,24 @@ import * as THREE from 'three'
 import { now } from '../../../lib/clock'
 import { emitSceneEvent } from '../../../scene/events'
 import { seeded } from '../../../scene/util'
-import { SnowField, TAU, TONE, cloudLayer, disposeScene, glowPoints, glowSprite, gradientDome, polar, starField, type GlowSpot } from '../../common'
-import { BurstLights, Fireworks3D, type FireworkKind } from '../../fireworks'
+import {
+  Cues,
+  SnowField,
+  TAU,
+  TONE,
+  cloudLayer,
+  disposeScene,
+  gainOf,
+  glowPoints,
+  glowSprite,
+  gradientDome,
+  polar,
+  shapeDots,
+  starField,
+  textDots,
+  type GlowSpot,
+} from '../../common'
+import { BurstLights, Fireworks3D, patternSize, type FireworkKind } from '../../fireworks'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import { softDot } from '../../textures'
 import { makeWater } from '../../water'
@@ -100,13 +116,16 @@ export default function createNewYear(env: WorldEnv): World {
   })
 
   // ---------- 岛、城、湖 ----------
+  const signs: GlowSpot[] = []
   const tower = buildTower(steady, beacons)
-  const plaza = buildPlaza(env.low, rng, dot, steady, twinkle)
+  const plaza = buildPlaza(env.low, rng, dot, steady, twinkle, signs)
   const city = buildCity(shared)
   const lake = buildLake(shared)
   scene.add(tower.group, plaza, city.group, lake.group)
   scene.add(makeWater(1000, 1000, 0x02040b, time, env.low))
-  scene.add(glowPoints(steady, dot, uniforms), glowPoints(twinkle, dot, uniforms, 0.75), glowPoints(beacons, dot, uniforms, 1))
+  const signLights = glowPoints(signs, dot, uniforms)
+  const signGain = gainOf(signLights)
+  scene.add(glowPoints(steady, dot, uniforms), glowPoints(twinkle, dot, uniforms, 0.75), glowPoints(beacons, dot, uniforms, 1), signLights)
 
   // ---------- 烟花和雪 ----------
   const fireworks = new Fireworks3D(dot, PALETTE, env.low)
@@ -117,26 +136,74 @@ export default function createNewYear(env: WorldEnv): World {
 
   const from = new THREE.Vector3()
   const to = new THREE.Vector3()
-  /** 从离得最近的驳船上放一发，在 target 炸开 */
-  const launch = (target: THREE.Vector3, scale: number, kind: FireworkKind | null = null) => {
+  /** 离 target 最近的那条驳船 */
+  const nearestBarge = (target: THREE.Vector3) => {
     let best = BARGES[0]
     for (const barge of BARGES) if (barge.distanceToSquared(target) < best.distanceToSquared(target)) best = barge
-    from.set(best.x + (Math.random() - 0.5) * 8, best.y, best.z + (Math.random() - 0.5) * 4)
-    fireworks.launch(from, target, scale, kind)
+    return from.set(best.x + (Math.random() - 0.5) * 8, best.y, best.z + (Math.random() - 0.5) * 4)
   }
+  /** 从离得最近的驳船上放一发，在 target 炸开 */
+  const launch = (target: THREE.Vector3, scale: number, kind: FireworkKind | null = null) => fireworks.launch(nearestBarge(target), target, scale, kind)
   /** 画面上的一点（-1..1）对应的方向上，离镜头 distance 远的地方 */
   const skyPoint = (camera: THREE.PerspectiveCamera, x: number, y: number, distance: number) => {
     to.set(x, y, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(distance).add(camera.position)
     to.y = THREE.MathUtils.clamp(to.y, 44, 112)
     return to
   }
+  /** 在画面上的一点放一发拼图案的烟花。share 是图案的高度占画面高度的几成 */
+  const launchPattern = (camera: THREE.PerspectiveCamera, x: number, y: number, dots: [number, number][], share: number, color: number) => {
+    const target = skyPoint(camera, x, y, 235)
+    fireworks.launchPattern(nearestBarge(target), target, dots, camera, patternSize(camera, 235, dots, share), new THREE.Color(color).multiplyScalar(1.35))
+  }
+  /** 一排齐射：同一种花型，从左到右依次炸开。返回值是给时间表用的 */
+  const volley = (camera: THREE.PerspectiveCamera, at: number, kind: FireworkKind, shells: number, height: number, scale: number): [number, () => void][] =>
+    Array.from({ length: shells }, (_, i) => [
+      at + i * 0.2,
+      () => launch(skyPoint(camera, ((i + 0.5) / shells) * 1.7 - 0.85, height + Math.sin((i / Math.max(1, shells - 1)) * Math.PI) * 0.18, 230), scale, kind),
+    ])
+
   let launchIn = 0.8
   let volleyIn = 7
-  const queue: { at: number; x: number; y: number; distance: number; scale: number; kind: FireworkKind }[] = []
+  /** 正在放的一排齐射 */
+  let salvo: Cues | null = null
+  let view: THREE.PerspectiveCamera | null = null
   const volleyKinds: FireworkKind[] = ['chrysanthemum', 'willow', 'palm', 'double', 'saturn', 'peony']
   const gold = new THREE.Color(1.9, 1.3, 0.5)
   const silver = new THREE.Color(1.5, 1.6, 1.9)
   const spot = new THREE.Vector3()
+
+  // ---------- 零点 ----------
+  /** 最后十秒的“屏住呼吸”有多深、终场的余兴还剩多少（都是 0 到 1） */
+  let hush = 0
+  let glory = 0
+  let cues: Cues | null = null
+  /** 上一帧读秒读到几，用来在每一秒开头敲一下 */
+  let lastDigit = 0
+  /** 悬索桥上的火瀑布还要淌多久 */
+  let fallsLeft = 0
+  const sans = "'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif"
+  const patterns = {
+    year: textDots('2027', 900, "'Arial Black', 'Helvetica Neue', Arial, sans-serif", 9),
+    words: [...'新年快乐'].map((char) => textDots(char, 600, sans, 16)),
+    heart: shapeDots('heart'),
+    star: shapeDots('star'),
+  }
+  /** 敲一下钟：钟面一亮，一圈金色的火星从钟室荡开 */
+  const toll = (power: number) => {
+    tower.chime()
+    const count = env.low ? 36 : 70
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * TAU
+      fireworks.sparks.emit(spot.set(0, tower.dialY, 0), Math.sin(a) * 24 * power, Math.random() * 3, Math.cos(a) * 24 * power, gold, 1, 0.7, 1, 1, 1.4)
+    }
+  }
+  /** 钟楼顶上朝四面八方喷出一圈彗星 */
+  const crown = (count: number, color: THREE.Color, lean: number) => {
+    for (let k = 0; k < count; k++) {
+      const a = (k / count) * TAU + lean
+      fireworks.comet(spot.set(Math.sin(a) * 4.6, tower.top - 14, Math.cos(a) * 4.6), Math.sin(a) * 15, 25 + Math.random() * 4, Math.cos(a) * 15, color, 2.3)
+    }
+  }
 
   return {
     scene,
@@ -149,6 +216,7 @@ export default function createNewYear(env: WorldEnv): World {
     },
 
     update(dt: number, t: number, ctx: FrameContext) {
+      view = ctx.camera
       time.value = t
       uniforms.uScale.value = ctx.pointScale
       const starUniforms = (stars.material as THREE.ShaderMaterial).uniforms
@@ -156,41 +224,65 @@ export default function createNewYear(env: WorldEnv): World {
       starUniforms.uPixelRatio.value = ctx.pixelRatio
       clouds.rotation.y = t * 0.0025
 
+      // ---- 零点前后的气氛 ----
+      // 最后十秒全城屏住呼吸：烟花停了，喷泉落下去，探照灯一齐打向钟楼，大屏幕上是读秒
+      hush += ((ctx.countdown !== null ? 1 : 0) - hush) * Math.min(1, dt * 2.5)
+      cues?.update(dt)
+      salvo?.update(dt)
+      glory = cues?.running ? 1 : Math.max(0, glory - dt / 10)
+      const lively = Math.max(glory, ctx.party ? 0.5 : 0)
+      const digit = ctx.countdown === null ? 0 : Math.ceil(ctx.countdown)
+      if (digit !== lastDigit) {
+        lastDigit = digit
+        city.showOnScreen(digit ? String(digit) : null)
+        if (digit) tower.tick()
+      }
+      // “2027”灯牌：零点前暗着，零点一到亮起来，之后随着节拍明灭
+      signGain.value = (1 - 0.88 * hush) * (1 + lively * (0.7 + 0.5 * Math.sin(t * 6)))
+      lake.lift = -0.5 * hush + 0.3 * lively
+
       tower.update(dt, t)
       city.update(dt)
       lake.update(dt)
-      beams.forEach((beam, k) => beam.rotation.set(0.5 * Math.sin(t * 0.21 + k * 1.3), 0, 0.5 * Math.sin(t * 0.17 + k * 2.1)))
+      beams.forEach((beam, k) => {
+        // 平时各自慢慢地扫；读秒时都收拢，打向钟楼的上空；零点之后扫得飞快
+        const speed = 1 + 2.4 * lively
+        const swingX = 0.5 * Math.sin(t * 0.21 * speed + k * 1.3)
+        const swingZ = 0.5 * Math.sin(t * 0.17 * speed + k * 2.1)
+        // 光柱沿着自己的 +y 伸出去：先朝后仰（绕 x 轴），再转到背对湖心的方向（绕 y 轴），就指向钟楼的上空
+        const inward = Math.atan2(beam.position.x, beam.position.z)
+        beam.rotation.set(THREE.MathUtils.lerp(swingX, -1.2, hush), inward * hush, THREE.MathUtils.lerp(swingZ, 0, hush), 'YXZ')
+      })
 
-      if (!ctx.quiet && dt > 0) {
-        // 零星的烟花：落在画面上半部随便哪里
-        launchIn -= dt
-        if (launchIn <= 0) {
-          launch(skyPoint(ctx.camera, Math.random() * 1.8 - 0.9, 0.1 + Math.random() * 0.8, 170 + Math.random() * 110), 1.5 + Math.random() * 0.9)
-          launchIn = (0.5 + Math.random() * 1.1) * (env.low ? 1.7 : 1)
-        }
-        // 隔一阵来一排齐射：同一种花型，从左到右依次炸开
-        volleyIn -= dt
-        if (volleyIn <= 0) {
-          const kind = volleyKinds[Math.floor(Math.random() * volleyKinds.length)]
-          const shells = env.low ? 4 : 6
-          const height = 0.35 + Math.random() * 0.35
-          for (let i = 0; i < shells; i++) {
-            queue.push({ at: t + i * 0.22, x: ((i + 0.5) / shells) * 1.7 - 0.85, y: height + Math.sin((i / (shells - 1)) * Math.PI) * 0.18, distance: 230, scale: 1.9, kind })
+      if (!ctx.quiet && dt > 0 && hush < 0.3) {
+        if (!cues?.running) {
+          // 零星的烟花：落在画面上半部随便哪里。节日当天放得更勤
+          launchIn -= dt
+          if (launchIn <= 0) {
+            launch(skyPoint(ctx.camera, Math.random() * 1.8 - 0.9, 0.1 + Math.random() * 0.8, 170 + Math.random() * 110), 1.5 + Math.random() * 0.9)
+            launchIn = (0.5 + Math.random() * 1.1) * (env.low ? 1.7 : 1) * (ctx.party ? 0.6 : 1)
           }
-          volleyIn = 10 + Math.random() * 7
+          // 隔一阵来一排齐射
+          volleyIn -= dt
+          if (volleyIn <= 0) {
+            salvo = new Cues(volley(ctx.camera, 0, volleyKinds[Math.floor(Math.random() * volleyKinds.length)], env.low ? 4 : 6, 0.35 + Math.random() * 0.35, 1.9))
+            salvo.start()
+            volleyIn = (10 + Math.random() * 7) * (ctx.party ? 0.6 : 1)
+          }
         }
-        while (queue.length && queue[0].at <= t) {
-          const shell = queue.shift()!
-          launch(skyPoint(ctx.camera, shell.x, shell.y, shell.distance), shell.scale, shell.kind)
-        }
-        // 驳船上轮流喷起金色和银色的火树
+        // 驳船上轮流喷起金色和银色的火树；终场时一齐喷
         BARGES.forEach((barge, k) => {
-          if (Math.sin(t * 0.45 + k * 1.05) > 0.6) fireworks.spout(barge, k % 2 ? silver : gold, 15, env.low ? 1 : 2)
+          if (glory > 0.5 || Math.sin(t * 0.45 + k * 1.05) > 0.6) fireworks.spout(barge, k % 2 ? silver : gold, glory > 0.5 ? 22 : 15, env.low ? 1 : 2)
         })
+      }
+      // 悬索桥上淌下来的火瀑布
+      if (fallsLeft > 0 && dt > 0) {
+        fallsLeft -= dt
+        fireworks.curtain(city.bridgeSpan[0], city.bridgeSpan[1], gold, env.low ? 6 : 16)
       }
       fireworks.update(dt, ctx.pointScale)
       flashes.update(dt)
-      snow.update(dt, t, 0.4 + ctx.wind * 0.02, 0.1, 0.8, ctx.camera.position, ctx.pointScale)
+      snow.update(dt, t, 0.4 + ctx.wind * 0.02, 0.1, 0.8 - 0.5 * hush, ctx.camera.position, ctx.pointScale)
     },
 
     tap(ray: THREE.Raycaster) {
@@ -198,11 +290,7 @@ export default function createNewYear(env: WorldEnv): World {
       if (ray.intersectObjects(tower.solid, false).length) {
         const beijing = new Date(now() + 8 * 3_600_000)
         emitSceneEvent({ type: 'notice', text: `当——现在是北京时间 ${beijing.getUTCHours()}:${String(beijing.getUTCMinutes()).padStart(2, '0')}` })
-        tower.chime()
-        for (let i = 0; i < 80; i++) {
-          const a = (i / 80) * TAU
-          fireworks.sparks.emit(spot.set(0, tower.dialY, 0), Math.sin(a) * 22, Math.random() * 3, Math.cos(a) * 22, gold, 1, 0.7, 1, 1, 1.4)
-        }
+        toll(0.92)
         return
       }
       // 点摩天轮：换一种灯光
@@ -220,6 +308,69 @@ export default function createNewYear(env: WorldEnv): World {
       ray.ray.at(ORBIT + 40 + Math.random() * 90, to)
       to.y = THREE.MathUtils.clamp(to.y, 44, 112)
       launch(to, 1.7 + Math.random() * 0.6)
+    },
+
+    finale() {
+      const camera = view
+      if (!camera) return
+      const few = env.low ? 0.5 : 1
+      const list: [number, () => void][] = [
+        // 零点整：钟声响起，灯牌亮起，喷泉冲天，湖上的驳船一齐开火
+        [
+          0,
+          () => {
+            glory = 1
+            fallsLeft = 0
+            lake.surge()
+            city.wheel.next()
+            crown(env.low ? 8 : 16, gold, 0)
+            for (const barge of BARGES) {
+              fireworks.launch(spot.copy(barge), to.set(barge.x * 0.9, 70 + Math.random() * 18, barge.z * 0.9), 2.3, 'chrysanthemum')
+            }
+          },
+        ],
+        // 拼出来的“2027”
+        [1.4, () => launchPattern(camera, 0, 0.56, patterns.year, 0.2, 0xffc857)],
+        // 悬索桥上的火瀑布淌十几秒
+        [3, () => (fallsLeft = 13)],
+        [9.5, () => launchPattern(camera, -0.45, 0.6, patterns.heart, 0.2, 0xff7eb6)],
+        [9.9, () => launchPattern(camera, 0.45, 0.6, patterns.star, 0.2, 0xffe7a8)],
+        ...volley(camera, 6, 'willow', Math.round(7 * few) + 1, 0.42, 2),
+        ...volley(camera, 12.5, 'saturn', Math.round(6 * few) + 1, 0.5, 1.9),
+        ...volley(camera, 18, 'palm', Math.round(7 * few) + 1, 0.4, 2.1),
+        [21, () => launchPattern(camera, 0, 0.6, patterns.year, 0.22, 0x6fb3ff)],
+        ...volley(camera, 24, 'double', Math.round(7 * few) + 1, 0.46, 2),
+        ...volley(camera, 29, 'chrysanthemum', Math.round(8 * few) + 1, 0.4, 2.2),
+        [37, () => crown(env.low ? 8 : 16, gold, 0.2)],
+        [38.5, () => launchPattern(camera, 0, 0.58, patterns.year, 0.24, 0xffc857)],
+        [45, () => (volleyIn = 6)],
+      ]
+      // 十二下钟声，一秒一下；钟楼顶上跟着喷出一圈圈彗星，金银相间
+      for (let k = 0; k < 12; k++) {
+        list.push([k, () => toll(1)])
+        if (k > 0) list.push([k + 0.5, () => crown(env.low ? 4 : 8, k % 2 ? silver : gold, k * 0.39)])
+      }
+      // “新年快乐”：宽屏上四个字一字排开，手机上一个字一个字地放
+      patterns.words.forEach((dots, i) => {
+        if (env.low) list.push([14.5 + i * 1.5, () => launchPattern(camera, 0, 0.6, dots, 0.2, 0xffc857)])
+        else list.push([4 + i * 0.3, () => launchPattern(camera, (i - 1.5) * 0.36, 0.62, dots, 0.15, 0xffc857)])
+      })
+      // 喷泉一阵一阵地蹿高，摩天轮不停地换花样
+      for (let at = 2.5; at < 40; at += 2.5) list.push([at, () => lake.surge()])
+      for (let at = 5; at < 40; at += 5) list.push([at, () => void city.wheel.next()])
+      // 满天零星的烟花，越到后面越密
+      for (let at = 2; at < 33; at += (at < 20 ? 0.7 : 0.45) / few) {
+        list.push([at + Math.random() * 0.3, () => launch(skyPoint(camera, Math.random() * 1.9 - 0.95, 0.1 + Math.random() * 0.85, 170 + Math.random() * 110), 1.5 + Math.random() * 0.9)])
+      }
+      // 压轴：四秒里几十发金色的菊花和垂柳一齐升空
+      for (let i = 0; i < Math.round(34 * few); i++) {
+        list.push([
+          33.5 + Math.random() * 4,
+          () => launch(skyPoint(camera, Math.random() * 1.9 - 0.95, 0.15 + Math.random() * 0.8, 180 + Math.random() * 100), 2 + Math.random() * 0.7, i % 3 ? 'chrysanthemum' : i % 2 ? 'willow' : 'strobe'),
+        ])
+      }
+      cues = new Cues(list)
+      cues.start()
     },
 
     dispose() {
