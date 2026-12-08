@@ -8,6 +8,7 @@ import { messageOf } from '../lib/errors'
 import { beijingDate } from '../lib/format'
 import { holidayOf, type HolidayId } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
+import { playSound } from '../lib/sound'
 import { BURST_COLORS } from '../lib/theme'
 import { toast } from '../lib/toast'
 import { daysAgo, daysSince } from '../lib/zero'
@@ -76,6 +77,7 @@ export function UnwrapDialog({
   useGSAP(
     () => {
       if (stage !== 'opening') return
+      playSound('paper')
       if (prefersReducedMotion()) {
         setStage('letter')
         return
@@ -126,6 +128,7 @@ export function UnwrapDialog({
   useEffect(() => {
     if (stage !== 'letter' || text === null) return
     opened(text)
+    playSound('chime', { volume: 0.8 })
     done.current?.focus({ preventScroll: true })
   }, [stage, text])
 

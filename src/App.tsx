@@ -15,6 +15,7 @@ import { now, settleClock } from './lib/clock'
 import { messageOf } from './lib/errors'
 import { currentHoliday, holidayOf, phaseOf, type HolidayId } from './lib/holidays'
 import { loadSession, useSession } from './lib/session'
+import { preloadSounds, useSoundOn } from './lib/sound'
 import { toast } from './lib/toast'
 import { onSceneEvent } from './scene/events'
 import { SceneStage, type ContentBox } from './scene/SceneStage'
@@ -49,6 +50,12 @@ export default function App() {
     observer.observe(hero.current!)
     return () => observer.disconnect()
   }, [])
+
+  // 开了声音：把当前节日用得上的音效先下载好。没开的访客一个文件也不会下载
+  const soundOn = useSoundOn()
+  useEffect(() => {
+    if (soundOn) preloadSounds(holidayId)
+  }, [soundOn, holidayId])
 
   // 访客自己切过节日没有。没切过的话，和服务器对完表再按准确的时间选一次默认的节日：
   // 第一次渲染用的是访客设备上的钟，可能不准

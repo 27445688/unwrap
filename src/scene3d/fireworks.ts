@@ -69,8 +69,8 @@ export function patternSize(camera: THREE.PerspectiveCamera, distance: number, d
 /** 三维的烟花：每粒火星每帧在身后留下一粒很快熄灭的光点，连起来就是拖尾 */
 export class Fireworks3D {
   readonly sparks: Sparks
-  /** 每炸开一朵调用一次，场景用它打一下闪光 */
-  onBurst: ((x: number, y: number, z: number, color: THREE.Color) => void) | null = null
+  /** 每炸开一朵调用一次，场景用它打一下闪光、放一声响。scale 是这一朵的大小 */
+  onBurst: ((x: number, y: number, z: number, color: THREE.Color, scale: number) => void) | null = null
   private heads: Head[] = []
   private palette: THREE.Color[]
   private low: boolean
@@ -198,7 +198,7 @@ export class Fireworks3D {
       })
     }
     this.sparks.emit(this.at.set(x, y, z), 0, 0, 0, this.white, 0.7, 7, 0.18, 0, 0)
-    this.onBurst?.(x, y, z, color)
+    this.onBurst?.(x, y, z, color, 2.2)
   }
 
   private explode(x: number, y: number, z: number, scale: number, kind: FireworkKind) {
@@ -316,7 +316,7 @@ export class Fireworks3D {
     }
     // 炸开瞬间中心的一团强光
     this.sparks.emit(this.at.set(x, y, z), 0, 0, 0, this.white, 0.7, 5 * scale, 0.18, 0, 0)
-    this.onBurst?.(x, y, z, color)
+    this.onBurst?.(x, y, z, color, scale)
   }
 
   update(dt: number, pointScale: number) {

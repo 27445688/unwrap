@@ -19,7 +19,9 @@ import {
   textDots,
   type GlowSpot,
 } from '../../common'
+import { playSound } from '../../../lib/sound'
 import { BurstLights, Fireworks3D, patternSize, type FireworkKind } from '../../fireworks'
+import { burstSound, soundAt } from '../../sfx'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import { softDot } from '../../textures'
 import { makeWater } from '../../water'
@@ -130,7 +132,10 @@ export default function createNewYear(env: WorldEnv): World {
   // ---------- 烟花和雪 ----------
   const fireworks = new Fireworks3D(dot, PALETTE, env.low)
   const flashes = new BurstLights(env.low ? 2 : 3, 340)
-  fireworks.onBurst = (x, y, z, color) => flashes.flash(x, y, z, color, 1500)
+  fireworks.onBurst = (x, y, z, color, scale) => {
+    flashes.flash(x, y, z, color, 1500)
+    burstSound(x, y, z, scale, view, 150)
+  }
   const snow = new SnowField(env.low ? 700 : 1500, new THREE.Vector3(70, 40, 70), dot)
   scene.add(fireworks.sparks.points, ...flashes.lights, snow.points)
 
@@ -191,6 +196,7 @@ export default function createNewYear(env: WorldEnv): World {
   /** 敲一下钟：钟面一亮，一圈金色的火星从钟室荡开 */
   const toll = (power: number) => {
     tower.chime()
+    soundAt('bell', spot.set(0, tower.dialY, 0), view, 150, power)
     const count = env.low ? 36 : 70
     for (let i = 0; i < count; i++) {
       const a = (i / count) * TAU
@@ -321,6 +327,8 @@ export default function createNewYear(env: WorldEnv): World {
           () => {
             glory = 1
             fallsLeft = 0
+            // 广场上的人群欢呼起来
+            playSound('cheer')
             lake.surge()
             city.wheel.next()
             crown(env.low ? 8 : 16, gold, 0)
@@ -339,6 +347,8 @@ export default function createNewYear(env: WorldEnv): World {
         ...volley(camera, 12.5, 'saturn', Math.round(6 * few) + 1, 0.5, 1.9),
         ...volley(camera, 18, 'palm', Math.round(7 * few) + 1, 0.4, 2.1),
         [21, () => launchPattern(camera, 0, 0.6, patterns.year, 0.22, 0x6fb3ff)],
+        [13, () => playSound('cheer', { volume: 0.7 })],
+        [34, () => playSound('cheer', { volume: 0.9 })],
         ...volley(camera, 24, 'double', Math.round(7 * few) + 1, 0.46, 2),
         ...volley(camera, 29, 'chrysanthemum', Math.round(8 * few) + 1, 0.4, 2.2),
         [37, () => crown(env.low ? 8 : 16, gold, 0.2)],

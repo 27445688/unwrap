@@ -18,7 +18,9 @@ import {
   textDots,
   type GlowSpot,
 } from '../../common'
+import { playSound } from '../../../lib/sound'
 import { BurstLights, Fireworks3D, patternSize, type FireworkKind } from '../../fireworks'
+import { burstSound, soundAt } from '../../sfx'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import { mountainTexture, softDot } from '../../textures'
 import { makeWater } from '../../water'
@@ -227,7 +229,10 @@ export default function createSpring(env: WorldEnv): World {
   // ---------- 烟花和雪 ----------
   const fireworks = new Fireworks3D(dot, PALETTE, env.low)
   const flashes = new BurstLights(env.low ? 2 : 3, 300)
-  fireworks.onBurst = (x, y, z, color) => flashes.flash(x, y, z, color, 1100)
+  fireworks.onBurst = (x, y, z, color, scale) => {
+    flashes.flash(x, y, z, color, 1100)
+    burstSound(x, y, z, scale, view, 130)
+  }
   const snow = new SnowField(env.low ? 500 : 1100, new THREE.Vector3(60, 36, 60), dot)
   // 鞭炮炸起来的红纸屑
   const paper = new Sparks(env.low ? 500 : 1400, dot, false)
@@ -288,6 +293,8 @@ export default function createSpring(env: WorldEnv): World {
   /** 敲一下钟：满塔的灯带一亮，一圈金色的火星从塔身荡开 */
   const toll = () => {
     pagoda.ring()
+    // 塔上的钟：用锣声放慢一点，低沉些
+    soundAt('gong', spot.set(0, GROUND + TERRACE + 10, 0), view, 110, 0.8, 0.8)
     const count = env.low ? 36 : 72
     for (let i = 0; i < count; i++) {
       const a = (i / count) * TAU
@@ -297,6 +304,7 @@ export default function createSpring(env: WorldEnv): World {
   /** 点一挂鞭炮，红纸屑炸得满地都是 */
   const crack = (n: number) => {
     if (!island.crackers.light(n)) return false
+    soundAt('firecrackers', island.crackers.hits[n].position, view, 110, 1, 0.95 + Math.random() * 0.1)
     const at = island.crackers.hits[n].position
     for (let i = 0; i < (env.low ? 50 : 120); i++) {
       const a = Math.random() * TAU
@@ -490,6 +498,7 @@ export default function createSpring(env: WorldEnv): World {
       for (const which of [dragon, goldDragon]) {
         if (!which.group.visible || !ray.intersectObject(which.hit, false).length) continue
         which.cheer()
+        playSound('drums', { volume: 0.8 })
         breathe(which)
         emitSceneEvent({ type: 'notice', text: '好——龙灯舞起来了' })
         return
@@ -539,6 +548,8 @@ export default function createSpring(env: WorldEnv): World {
             crack(0)
             crack(1)
             dragon.cheer(3)
+            // 锣鼓开场
+            playSound('drums')
             goldDragon.cheer(3)
             breathe(dragon)
             for (const lantern of hanging) lantern.speed += Math.random() < 0.5 ? 0.22 : -0.22
@@ -562,6 +573,7 @@ export default function createSpring(env: WorldEnv): World {
       ]
       // 钟敲十二下
       for (let k = 1; k < 12; k++) list.push([k, toll])
+      for (const at of [6, 14, 24, 33]) list.push([at, () => playSound('drums', { volume: 0.85 })])
       // 孔明灯一批一批地放飞，满天都是
       for (let k = 1; k <= 6; k++) list.push([k * 2.2, () => releaseLanterns(Math.round(mass * 0.125))])
       // 鞭炮一挂接一挂；两条龙轮流喷火

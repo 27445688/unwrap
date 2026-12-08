@@ -7,6 +7,7 @@ import { anyDialogOpen, useDialogOpen } from '../lib/dialogs'
 import { HOLIDAYS, holidayOf, phaseOf, type HolidayId } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
 import { markCelebrated, useCelebrated, useOpened } from '../lib/opened'
+import { playTick } from '../lib/sound'
 import { CONFETTI_COLORS } from '../lib/theme'
 import { TITLE_MS, countdownDigit, openableCount } from '../lib/zero'
 import { fxConfetti } from '../scene/fx'
@@ -89,6 +90,11 @@ export function ZeroMoment({
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [soon])
   const digit = !busy && soon === holidayId ? countdownDigit(holiday, nowMs) : null
+
+  // 读秒：每一秒滴答一声，最后一秒音高一些（没开声音时什么也不做）
+  useEffect(() => {
+    if (digit !== null) playTick(digit === 1)
+  }, [digit])
 
   const lastBegin = useRef(-Infinity)
   const begin = useEffectEvent(() => {

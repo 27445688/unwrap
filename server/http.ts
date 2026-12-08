@@ -111,6 +111,7 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
+  '.mp3': 'audio/mpeg',
   '.png': 'image/png',
   '.json': 'application/json',
   '.ico': 'image/x-icon',

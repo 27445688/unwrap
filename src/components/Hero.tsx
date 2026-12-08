@@ -1,9 +1,10 @@
-import { ChevronDown, Gift, PenLine, Sparkles } from 'lucide-react'
+import { ChevronDown, Gift, PenLine, Sparkles, Volume2 } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState, type Ref } from 'react'
 import type { Capsule } from '../data/types'
 import { useNow } from '../lib/clock'
 import { HOLIDAYS, phaseOf, type Holiday, type HolidayId } from '../lib/holidays'
 import { useOpened } from '../lib/opened'
+import { setSoundOn, useSoundOn } from '../lib/sound'
 import { openableCount } from '../lib/zero'
 import { sceneInput } from '../scene/input'
 import { Countdown } from './Countdown'
@@ -42,6 +43,14 @@ export function Hero({
   // 胶囊只能封到还没到的节日。最后一个节日也到了以后，就只能往墙上贴了
   const canSeal = HOLIDAYS.some((h) => phaseOf(h, nowMs) === 'upcoming')
   const [tapped, setTapped] = useState(false)
+  const soundOn = useSoundOn()
+  // 声音是关着的：快到零点和节日当天，提醒一句可以打开
+  const invite = !soundOn && (
+    <button type="button" className="btn-ghost" onClick={() => setSoundOn(true)}>
+      <Volume2 size={16} aria-hidden="true" />
+      打开声音
+    </button>
+  )
   // 一次按下：原地松手算点击，横向拖动算转场景。
   // 竖向滑动时浏览器会接管成滚动并发来 pointercancel，两样都不算
   const press = useRef<{ x: number; y: number; lastX: number; dragging: boolean } | null>(null)
@@ -127,6 +136,7 @@ export function Hero({
             <p className="hero-note mt-[clamp(10px,2.2svh,20px)] text-sm tracking-wide text-ink-muted">
               {holiday.dateLabel} 零点 · 北京时间
             </p>
+            {holiday.startMs - nowMs < 90_000 && invite && <div className="mt-3">{invite}</div>}
           </>
         )}
         {phase === 'today' && (
@@ -137,10 +147,13 @@ export function Hero({
             <p className="hero-note mt-3 text-ink-muted">
               {openable > 0 ? `今天是${holiday.name}，你有 ${openable} 个胶囊可以拆了` : `今天是${holiday.name}，封存到今天的胶囊可以拆了`}
             </p>
-            <button type="button" className="btn-ghost mt-4" onClick={onReplay}>
-              <Sparkles size={16} aria-hidden="true" />
-              重放零点的庆祝
-            </button>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button type="button" className="btn-ghost" onClick={onReplay}>
+                <Sparkles size={16} aria-hidden="true" />
+                重放零点的庆祝
+              </button>
+              {invite}
+            </div>
           </>
         )}
         {phase === 'past' && (

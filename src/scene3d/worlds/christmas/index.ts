@@ -3,7 +3,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { emitSceneEvent } from '../../../scene/events'
 import { seeded } from '../../../scene/util'
 import { Cues, SnowField, Sparks, TAU, TONE, disposeScene, glowPoints, glowSprite, gradientDome, polar, shapeDots, starField, type GlowSpot } from '../../common'
+import { playSound } from '../../../lib/sound'
 import { Fireworks3D } from '../../fireworks'
+import { burstSound, soundAt } from '../../sfx'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import {
   clumpTexture,
@@ -696,7 +698,10 @@ export default function createChristmas(env: WorldEnv): World {
   scene.add(fireworks.sparks.points)
   /** 烟花炸开的一瞬间把雪地照亮多少，很快暗回去 */
   let flash = 0
-  fireworks.onBurst = () => (flash = Math.min(1, flash + 0.55))
+  fireworks.onBurst = (x, y, z, _color, scale) => {
+    flash = Math.min(1, flash + 0.55)
+    burstSound(x, y, z, scale, camera, 70)
+  }
   const skyColor = lighting.uSkyColor.value.clone()
 
   const white = new THREE.Color(0.92, 0.96, 1)
@@ -725,6 +730,7 @@ export default function createChristmas(env: WorldEnv): World {
   let glory = 0
   let starFlash = 0
   let fireworkIn = 3
+  let bellsIn = 0
   let cues: Cues | null = null
   const launchFrom = new THREE.Vector3()
   const launchTo = new THREE.Vector3()
@@ -846,6 +852,12 @@ export default function createChristmas(env: WorldEnv): World {
       train.update(dt * (1 - 0.92 * hush), flurry)
       campfire.update(dt, t, sparkle)
       santa.update(dt, t, ctx.camera, sparkle, ctx.party)
+      // 雪橇压低了掠过的时候，一路都是铃铛声
+      bellsIn -= dt
+      if (santa.low && bellsIn <= 0) {
+        bellsIn = 2.6
+        soundAt('sleigh', santa.group.position, ctx.camera, 14)
+      }
       mailboxHint.material.opacity = 0.55 + 0.45 * Math.sin(t * 2.6)
 
       // 读秒时树顶的星每一秒亮一下，像心跳；零点那一刻猛地一亮
@@ -892,6 +904,7 @@ export default function createChristmas(env: WorldEnv): World {
       if ((!found || found.kind === 'ground') && ray.intersectObject(santa.hit, false).length) {
         santa.wave()
         santa.drop(landingSpot())
+        soundAt('sleigh', santa.group.position, camera, 14)
         emitSceneEvent({ type: 'notice', text: party ? 'Ho ho ho——圣诞快乐！' : 'Ho ho ho——圣诞老人给你丢下一份礼物' })
         return
       }
@@ -908,6 +921,7 @@ export default function createChristmas(env: WorldEnv): World {
         burst(baubles.position(hit.instanceId), 10, 1.2)
       } else if (found.kind === 'star') {
         lights.mode = (lights.mode + 1) % LIGHT_MODES.length
+        playSound('chime', { volume: 0.7, rate: 1.25 })
         lights.boost = 1
         burst(star.position, 40, 3.2)
         emitSceneEvent({ type: 'notice', text: `灯串：${LIGHT_MODES[lights.mode]}` })
@@ -933,6 +947,7 @@ export default function createChristmas(env: WorldEnv): World {
         cabin.toggle()
       } else if (found.kind === 'train') {
         train.whistle()
+        playSound('whistle')
         emitSceneEvent({ type: 'notice', text: '呜——小火车加速了' })
       } else if (found.kind === 'mailbox') {
         burst(scratch.copy(mailbox.position).setY(mailbox.position.y + 1.3), 16, 1.6)
@@ -967,6 +982,8 @@ export default function createChristmas(env: WorldEnv): World {
           () => {
             glory = 1
             starFlash = 1
+            // 树亮起来的那一声
+            playSound('chime', { volume: 1.2 })
             lights.reveal = 0
             // 圣诞老人从左侧进场，压低了从树顶掠过，一路往下丢礼物
             santa.flyby(Math.atan2(view.position.x, view.position.z))
@@ -987,7 +1004,13 @@ export default function createChristmas(env: WorldEnv): World {
             for (const p of clumps.shake(middle, 10)) if (Math.random() < 0.5) puff(p, 4, 0.5)
           },
         ],
-        [1, () => train.whistle()],
+        [
+          1,
+          () => {
+            train.whistle()
+            playSound('whistle', { volume: 0.7 })
+          },
+        ],
         [1.7, () => burst(star.position, 60, 4)],
         [2.2, () => snowmen.forEach((each) => each.poke())],
         [
