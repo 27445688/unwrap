@@ -32,6 +32,14 @@ interface Route {
   handler: Handler
 }
 
+const decode = (part: string): string | null => {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return null
+  }
+}
+
 export class Router {
   private routes: Route[] = []
 
@@ -48,8 +56,10 @@ export class Router {
       const params: Record<string, string> = {}
       const hit = route.parts.every((part, i) => {
         if (!part.startsWith(':')) return part === parts[i]
-        params[part.slice(1)] = decodeURIComponent(parts[i])
-        return parts[i] !== ''
+        const value = decode(parts[i])
+        if (!value) return false
+        params[part.slice(1)] = value
+        return true
       })
       if (!hit) continue
       if (route.method === method) return { handler: route.handler, params }
@@ -120,7 +130,7 @@ const TYPES: Record<string, string> = {
 
 /** 发送构建好的前端文件；不是文件的路径一律回到 index.html（单页应用） */
 export async function sendStatic(res: ServerResponse, root: string, path: string, method: string) {
-  const safe = normalize(join(root, decodeURIComponent(path)))
+  const safe = normalize(join(root, decode(path) ?? ''))
   let file = safe.startsWith(root + sep) ? safe : join(root, 'index.html')
   let info = await stat(file).catch(() => null)
   if (!info?.isFile()) {

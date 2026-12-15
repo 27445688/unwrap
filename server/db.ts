@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS messages (
   hidden INTEGER NOT NULL DEFAULT 0,
   -- 管理员置顶的时间；没置顶是 NULL
   pinned_at INTEGER,
-  -- 点赞数和评论数存一份在这里，排榜单时不用每次去数
+  edited_at INTEGER,
+  -- 点赞数存一份在这里，排榜单时不用每次去数。comments 这一列不再使用：评论数现用现数，停用账号的评论不算在内
   likes INTEGER NOT NULL DEFAULT 0,
   comments INTEGER NOT NULL DEFAULT 0
 );
@@ -64,7 +65,8 @@ CREATE TABLE IF NOT EXISTS comments (
   user_id INTEGER NOT NULL REFERENCES users(id),
   text TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  hidden INTEGER NOT NULL DEFAULT 0
+  hidden INTEGER NOT NULL DEFAULT 0,
+  edited_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS comments_message ON comments (message_id);
 CREATE INDEX IF NOT EXISTS comments_capsule ON comments (capsule_id);
@@ -83,9 +85,11 @@ export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
   db.exec(SCHEMA)
-  // 老的数据库是在加“置顶”之前建的，表里没有这一列：补上
-  const columns = db.prepare('PRAGMA table_info(messages)').all() as unknown as { name: string }[]
-  if (!columns.some((column) => column.name === 'pinned_at')) db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER')
+  // 老的数据库是在加“置顶”和“编辑时间”之前建的，表里没有这几列：补上
+  for (const [table, column] of [['messages', 'pinned_at'], ['messages', 'edited_at'], ['comments', 'edited_at']]) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[]
+    if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`)
+  }
   return db
 }
 

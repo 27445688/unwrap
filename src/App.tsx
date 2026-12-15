@@ -145,7 +145,12 @@ export default function App() {
             }
           />
           <div className="below-hero">
-            <Capsules capsules={capsules} onSeal={() => setCompose('private')} onGift={() => setCompose('friend')} />
+            <Capsules
+              capsules={capsules}
+              onSeal={() => setCompose('private')}
+              onGift={() => setCompose('friend')}
+              onDeleted={(id) => setOwned((current) => ({ ...current, list: current.list.filter((c) => c.id !== id) }))}
+            />
             <Wall
               holiday={holiday}
               viewer={userName ?? ''}

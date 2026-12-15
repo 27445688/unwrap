@@ -1,6 +1,6 @@
-import { EyeOff, Flag, Heart, MessageCircle, Pin } from 'lucide-react'
+import { EyeOff, Flag, Heart, MessageCircle, Pencil, Pin, Trash } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { addComment, hideMessage, listComments, pinMessage, reportMessage, toggleLike } from '../data/api'
+import { addComment, deleteMessage, editMessage, hideMessage, listComments, pinMessage, reportMessage, toggleLike } from '../data/api'
 import type { Message } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
@@ -10,6 +10,7 @@ import { BURST_COLORS } from '../lib/theme'
 import { toast } from '../lib/toast'
 import { fxBurst } from '../scene/fx'
 import { Avatar, CommentThread } from './CommentThread'
+import { ActionMenu } from './ui/Menu'
 
 export function MessageCard({
   message,
@@ -28,17 +29,23 @@ export function MessageCard({
   // 登录后留言墙会重新拉取，点赞状态跟着新数据走；但自己刚点过的这一条，以点击的结果为准
   const [source, setSource] = useState(message)
   const [touched, setTouched] = useState(false)
+  const [body, setBody] = useState({ text: message.text, edited: message.edited })
+  const [commentCount, setCommentCount] = useState(message.comments)
   if (source !== message) {
     setSource(message)
     setGone(false)
+    setBody({ text: message.text, edited: message.edited })
+    setCommentCount(message.comments)
     if (!touched) setLike({ liked: message.liked, likes: message.likes })
   }
+  const [draft, setDraft] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const mine = user?.name === message.author
   const [bumps, setBumps] = useState(0)
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [commentCount, setCommentCount] = useState(message.comments)
   // 字数不设上限，长留言在墙上先折起来
-  const long = message.text.length > 220 || message.text.split('\n').length > 8
+  const long = body.text.length > 220 || body.text.split('\n').length > 8
   const likeButton = useRef<HTMLButtonElement>(null)
   const nowMs = now()
   const podium = rank !== undefined && rank <= 3
@@ -85,6 +92,36 @@ export function MessageCard({
     }
   }
 
+  async function onSave() {
+    const text = (draft ?? '').trim()
+    if (!text) return
+    setSaving(true)
+    try {
+      const saved = await editMessage(message.id, text)
+      setBody({ text: saved.text, edited: saved.edited })
+      setDraft(null)
+      toast('已保存')
+      if (user?.admin) onModerated()
+    } catch (error) {
+      toast(messageOf(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onDelete() {
+    const whose = mine ? '这条留言' : `${message.author} 的这条留言`
+    if (!window.confirm(`删除${whose}？删掉以后不能恢复，下面的评论和点赞也一起删掉。`)) return
+    try {
+      await deleteMessage(message.id)
+      setGone(true)
+      toast('已删除')
+      if (user?.admin) onModerated()
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
   async function onPin() {
     try {
       await pinMessage(message.id, !message.pinned)
@@ -103,7 +140,10 @@ export function MessageCard({
         <Avatar name={message.author} />
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{message.author}</p>
-          <p className="text-xs text-ink-faint">{timeAgo(message.createdAt, nowMs)}</p>
+          <p className="text-xs text-ink-faint">
+            {timeAgo(message.createdAt, nowMs)}
+            {body.edited && ' · 已编辑'}
+          </p>
         </div>
         {message.pinned && (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-gold/40 px-2 py-0.5 text-xs text-gold">
@@ -121,20 +161,49 @@ export function MessageCard({
         )}
       </header>
 
-      <p
-        className={`mt-3 text-base leading-relaxed break-words whitespace-pre-wrap ${long && !expanded ? 'line-clamp-8' : ''}`}
-      >
-        {message.text}
-      </p>
-      {long && (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-          className="mt-1 -ml-2 inline-flex min-h-11 items-center px-2 text-sm text-gold"
+      {draft !== null ? (
+        <form
+          className="mt-3"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void onSave()
+          }}
         >
-          {expanded ? '收起' : '展开全文'}
-        </button>
+          <textarea
+            autoFocus
+            className="field block resize-y p-3 leading-relaxed"
+            rows={Math.min(12, Math.max(3, draft.split('\n').length + 1))}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            aria-label="编辑留言"
+          />
+          <div className="mt-2 flex justify-end gap-2">
+            <button type="button" className="btn-ghost" onClick={() => setDraft(null)}>
+              取消
+            </button>
+            <button type="submit" className="btn-ghost text-gold" disabled={saving || !draft.trim() || draft.trim() === body.text}>
+              保存
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <p
+            className={`mt-3 text-base leading-relaxed break-words whitespace-pre-wrap ${long && !expanded ? 'line-clamp-8' : ''}`}
+          >
+            {body.text}
+          </p>
+          {long && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+              className="mt-1 -ml-2 inline-flex min-h-11 items-center px-2 text-sm text-gold"
+            >
+              {expanded ? '收起' : '展开全文'}
+            </button>
+          )}
+        </>
       )}
 
       <footer className="mt-2 -ml-3 flex items-center">
@@ -185,15 +254,26 @@ export function MessageCard({
             </button>
           </>
         )}
-        <button
-          type="button"
-          aria-label="举报"
-          title="举报"
-          onClick={() => void onReport()}
-          className="-mr-3 inline-grid size-11 place-items-center rounded-full text-ink-faint transition-colors hover:bg-raised hover:text-ink"
-        >
-          <Flag size={15} aria-hidden="true" />
-        </button>
+        {mine || user?.admin ? (
+          <ActionMenu
+            className="-mr-3"
+            label="更多操作"
+            actions={[
+              { label: '编辑', icon: <Pencil size={15} aria-hidden="true" />, onSelect: () => setDraft(body.text) },
+              { label: '删除', icon: <Trash size={15} aria-hidden="true" />, danger: true, onSelect: () => void onDelete() },
+            ]}
+          />
+        ) : (
+          <button
+            type="button"
+            aria-label="举报"
+            title="举报"
+            onClick={() => void onReport()}
+            className="-mr-3 inline-grid size-11 place-items-center rounded-full text-ink-faint transition-colors hover:bg-raised hover:text-ink"
+          >
+            <Flag size={15} aria-hidden="true" />
+          </button>
+        )}
       </footer>
 
       {open && (
@@ -201,6 +281,8 @@ export function MessageCard({
           load={() => listComments(message.id)}
           add={(text) => addComment(message.id, text)}
           onAdded={() => setCommentCount((n) => n + 1)}
+          onRemoved={() => setCommentCount((n) => Math.max(0, n - 1))}
+          moderator={user?.admin}
         />
       )}
     </article>

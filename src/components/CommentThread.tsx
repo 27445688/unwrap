@@ -1,11 +1,13 @@
-import { Send } from 'lucide-react'
+import { Pencil, Send, Trash } from 'lucide-react'
 import { useEffect, useEffectEvent, useState } from 'react'
+import { deleteComment, editComment } from '../data/api'
 import type { Comment } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
-import { requireLogin } from '../lib/session'
+import { requireLogin, useSession } from '../lib/session'
 import { toast } from '../lib/toast'
 import { timeAgo } from '../lib/format'
+import { ActionMenu } from './ui/Menu'
 
 function hueOf(name: string) {
   let hash = 0
@@ -30,13 +32,19 @@ export function CommentThread({
   load,
   add,
   onAdded,
+  onRemoved,
+  moderator = false,
 }: {
   load: () => Promise<Comment[]>
   add: (text: string) => Promise<Comment>
   onAdded?: () => void
+  onRemoved?: () => void
+  moderator?: boolean
 }) {
+  const { user } = useSession()
   const [comments, setComments] = useState<Comment[] | null>(null)
   const [draft, setDraft] = useState('')
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
   const nowMs = now()
 
   // 展开时拉一次
@@ -66,6 +74,29 @@ export function CommentThread({
     }
   }
 
+  async function save() {
+    const text = editing?.text.trim()
+    if (!editing || !text) return
+    try {
+      const saved = await editComment(editing.id, text)
+      setComments((list) => (list ?? []).map((c) => (c.id === saved.id ? saved : c)))
+      setEditing(null)
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
+  async function remove(comment: Comment) {
+    if (!window.confirm('删除这条评论？删掉以后不能恢复。')) return
+    try {
+      await deleteComment(comment.id)
+      setComments((list) => (list ?? []).filter((c) => c.id !== comment.id))
+      onRemoved?.()
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
   return (
     <div className="mt-2 border-t border-line pt-3">
       {comments === null ? (
@@ -77,12 +108,47 @@ export function CommentThread({
           {comments.map((c) => (
             <li key={c.id} className="flex gap-2.5">
               <Avatar name={c.author} small />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-xs text-ink-faint">
                   {c.author} · {timeAgo(c.createdAt, nowMs)}
+                  {c.edited && ' · 已编辑'}
                 </p>
-                <p className="text-sm break-words whitespace-pre-wrap">{c.text}</p>
+                {editing?.id === c.id ? (
+                  <form
+                    className="mt-1 flex flex-wrap justify-end gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void save()
+                    }}
+                  >
+                    <input
+                      autoFocus
+                      className="field h-11 px-3.5"
+                      value={editing.text}
+                      onChange={(e) => setEditing({ id: c.id, text: e.target.value })}
+                      aria-label="编辑评论"
+                    />
+                    <button type="button" className="btn-ghost" onClick={() => setEditing(null)}>
+                      取消
+                    </button>
+                    <button type="submit" className="btn-ghost text-gold" disabled={!editing.text.trim() || editing.text.trim() === c.text}>
+                      保存
+                    </button>
+                  </form>
+                ) : (
+                  <p className="text-sm break-words whitespace-pre-wrap">{c.text}</p>
+                )}
               </div>
+              {user && (c.author === user.name || moderator) && editing?.id !== c.id && (
+                <ActionMenu
+                  className="-my-2 -mr-2 shrink-0 self-start"
+                  label="评论的更多操作"
+                  actions={[
+                    { label: '编辑', icon: <Pencil size={15} aria-hidden="true" />, onSelect: () => setEditing({ id: c.id, text: c.text }) },
+                    { label: '删除', icon: <Trash size={15} aria-hidden="true" />, danger: true, onSelect: () => void remove(c) },
+                  ]}
+                />
+              )}
             </li>
           ))}
         </ul>

@@ -1,6 +1,6 @@
-import { Gift, Lock, LockOpen } from 'lucide-react'
+import { Gift, Lock, LockOpen, Trash } from 'lucide-react'
 import { useState } from 'react'
-import { addCapsuleComment, listCapsuleComments, openCapsule } from '../data/api'
+import { addCapsuleComment, deleteCapsule, listCapsuleComments, openCapsule } from '../data/api'
 import type { Capsule } from '../data/types'
 import { useNow } from '../lib/clock'
 import { messageOf } from '../lib/errors'
@@ -13,7 +13,19 @@ import { CapsuleArt } from './CapsuleArt'
 import { CommentThread } from './CommentThread'
 import { UnwrapDialog } from './UnwrapDialog'
 
-function CapsuleCard({ capsule, nowMs, me, opened }: { capsule: Capsule; nowMs: number; me: string; opened: boolean }) {
+function CapsuleCard({
+  capsule,
+  nowMs,
+  me,
+  opened,
+  onDeleted,
+}: {
+  capsule: Capsule
+  nowMs: number
+  me: string
+  opened: boolean
+  onDeleted: () => void
+}) {
   const holiday = holidayOf(capsule.holiday)
   const ready = nowMs >= capsule.unlockAt
   const [text, setText] = useState<string | null>(null)
@@ -36,6 +48,21 @@ function CapsuleCard({ capsule, nowMs, me, opened }: { capsule: Capsule; nowMs: 
         .catch((error: unknown) => toast(messageOf(error)))
     } else {
       setText(null)
+    }
+  }
+
+  async function onDelete() {
+    const question =
+      capsule.to === me
+        ? '删除这个写给自己的胶囊？删掉以后不能恢复。'
+        : `删除送给 ${capsule.to} 的这个胶囊？删掉以后不能恢复，${capsule.to} 那边也会一起消失。`
+    if (!window.confirm(question)) return
+    try {
+      await deleteCapsule(capsule.id)
+      toast('胶囊已删除')
+      onDeleted()
+    } catch (error) {
+      toast(messageOf(error))
     }
   }
 
@@ -80,7 +107,20 @@ function CapsuleCard({ capsule, nowMs, me, opened }: { capsule: Capsule; nowMs: 
                   : '已经拆开'
                 : '到时间了，点一下拆开'}
           </p>
-          <p className="mt-0.5 text-xs text-ink-faint">封于 {beijingDate(capsule.createdAt)}</p>
+          <p className="mt-0.5 flex items-center text-xs text-ink-faint">
+            封于 {beijingDate(capsule.createdAt)}
+            {capsule.from === me && (
+              <button
+                type="button"
+                aria-label="删除这个胶囊"
+                title="删除这个胶囊"
+                onClick={() => void onDelete()}
+                className="-my-3.5 ml-0.5 inline-grid size-11 place-items-center rounded-full transition-colors hover:bg-raised hover:text-ink"
+              >
+                <Trash size={14} aria-hidden="true" />
+              </button>
+            )}
+          </p>
         </div>
       </div>
       {text !== null && (
@@ -111,10 +151,12 @@ export function Capsules({
   capsules,
   onSeal,
   onGift,
+  onDeleted,
 }: {
   capsules: Capsule[]
   onSeal: () => void
   onGift: () => void
+  onDeleted: (id: string) => void
 }) {
   const nowMs = useNow()
   const { user } = useSession()
@@ -146,7 +188,14 @@ export function Capsules({
       ) : (
         <ul className="mt-6 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {capsules.map((capsule) => (
-            <CapsuleCard key={capsule.id} capsule={capsule} nowMs={nowMs} me={user.name} opened={opened.has(capsule.id)} />
+            <CapsuleCard
+              key={capsule.id}
+              capsule={capsule}
+              nowMs={nowMs}
+              me={user.name}
+              opened={opened.has(capsule.id)}
+              onDeleted={() => onDeleted(capsule.id)}
+            />
           ))}
         </ul>
       )}

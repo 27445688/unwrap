@@ -105,7 +105,10 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     const row = findSession.get(tokenHash) as (User & { expires_at: number }) | undefined
     if (!row || row.expires_at < now() || row.banned) return null
     // 常回来的人一直保持登录：有效期过了一半就续满
-    if (row.expires_at - now() < SESSION_MS / 2) extendSession.run(now() + SESSION_MS, tokenHash)
+    if (row.expires_at - now() < SESSION_MS / 2) {
+      extendSession.run(now() + SESSION_MS, tokenHash)
+      setCookie(ctx.res, COOKIE, token, SESSION_MS / 1000, options.secureCookies ?? false)
+    }
     return row
   }
 
@@ -225,7 +228,8 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
 
   // ---------- 留言墙 ----------
 
-  const messageColumns = `m.id, m.holiday, u.name AS author, m.text, m.created_at, m.likes, m.comments, m.pinned_at,
+  const messageColumns = `m.id, m.holiday, u.name AS author, m.text, m.created_at, m.likes, m.pinned_at, m.edited_at,
+    (SELECT count(*) FROM comments k JOIN users ku ON ku.id = k.user_id WHERE k.message_id = m.id AND k.hidden = 0 AND ku.banned = 0) AS comments,
     EXISTS (SELECT 1 FROM likes l WHERE l.message_id = m.id AND l.user_id = :viewer) AS liked`
   const visible = 'm.hidden = 0 AND u.banned = 0'
   const listNew = db.prepare(
@@ -244,6 +248,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   const oneMessage = db.prepare(
     `SELECT ${messageColumns} FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = :id AND ${visible}`,
   )
+  const anyMessage = db.prepare(`SELECT ${messageColumns} FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = :id`)
 
   interface MessageRow {
     id: number
@@ -254,6 +259,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     likes: number
     comments: number
     pinned_at: number | null
+    edited_at: number | null
     liked: number
   }
   const toMessage = (row: MessageRow) => ({
@@ -266,12 +272,22 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     liked: row.liked === 1,
     comments: row.comments,
     pinned: row.pinned_at !== null,
+    edited: row.edited_at !== null,
   })
 
   const needMessage = (id: number, viewerId: number): MessageRow => {
     const row = oneMessage.get({ id, viewer: viewerId }) as MessageRow | undefined
     if (!row) throw new HttpError(404, '这条留言不在了')
     return row
+  }
+
+  const ownMessage = (ctx: Ctx): { user: User; id: number } => {
+    const user = need(ctx)
+    const id = idOf(ctx.params.id)
+    const row = db.prepare('SELECT user_id, hidden FROM messages WHERE id = ?').get(id) as { user_id: number; hidden: number } | undefined
+    if (!row || (row.hidden && !isAdmin(user))) throw new HttpError(404, '这条留言不在了')
+    if (row.user_id !== user.id && !isAdmin(user)) throw new HttpError(403, '这不是你的留言')
+    return { user, id }
   }
 
   router.add('GET', '/api/messages', (ctx) => {
@@ -301,6 +317,21 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     return toMessage(needMessage(Number(result.lastInsertRowid), user.id))
   })
 
+  router.add('POST', '/api/messages/:id/edit', (ctx) => {
+    const { user, id } = ownMessage(ctx)
+    const text = cleanText(ctx.body.text)
+    checkVisible(text, blocked)
+    limit(`edit:${user.id}`, 12, MINUTE)
+    db.prepare('UPDATE messages SET text = ?, edited_at = ? WHERE id = ? AND text <> ?').run(text, now(), id, text)
+    return toMessage(anyMessage.get({ id, viewer: user.id }) as unknown as MessageRow)
+  })
+
+  router.add('POST', '/api/messages/:id/delete', (ctx) => {
+    const { id } = ownMessage(ctx)
+    db.prepare('DELETE FROM messages WHERE id = ?').run(id)
+    return { ok: true }
+  })
+
   // 点赞是个开关：没赞过就赞上，赞过就取消。一个账号对一条留言只算一次
   router.add('POST', '/api/messages/:id/like', (ctx) => {
     const user = need(ctx)
@@ -321,14 +352,16 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     author: string
     text: string
     created_at: number
+    edited_at: number | null
   }
   const toComment = (row: CommentRow, decrypt = false) => ({
     id: String(row.id),
     author: row.author,
     text: decrypt ? unseal(capsuleKey, row.text) : row.text,
     createdAt: row.created_at,
+    edited: row.edited_at !== null,
   })
-  const commentColumns = 'c.id, u.name AS author, c.text, c.created_at'
+  const commentColumns = 'c.id, u.name AS author, c.text, c.created_at, c.edited_at'
 
   router.add('GET', '/api/messages/:id/comments', (ctx) => {
     const id = idOf(ctx.params.id)
@@ -349,13 +382,45 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     const text = cleanText(ctx.body.text)
     checkVisible(text, blocked)
     limit(`comment:${user.id}`, 12, MINUTE)
-    return transaction(db, () => {
-      const result = db
-        .prepare('INSERT INTO comments (message_id, user_id, text, created_at) VALUES (?, ?, ?, ?)')
-        .run(id, user.id, text, now())
-      db.prepare('UPDATE messages SET comments = comments + 1 WHERE id = ?').run(id)
-      return { id: String(result.lastInsertRowid), author: user.name, text, createdAt: now() }
-    })
+    const result = db.prepare('INSERT INTO comments (message_id, user_id, text, created_at) VALUES (?, ?, ?, ?)').run(id, user.id, text, now())
+    return { id: String(result.lastInsertRowid), author: user.name, text, createdAt: now(), edited: false }
+  })
+
+  interface OwnComment {
+    id: number
+    user_id: number
+    message_id: number | null
+    capsule_id: number | null
+    text: string
+  }
+  const ownComment = (ctx: Ctx): { user: User; comment: OwnComment } => {
+    const user = need(ctx)
+    const comment = db
+      .prepare('SELECT id, user_id, message_id, capsule_id, text FROM comments WHERE id = ?')
+      .get(idOf(ctx.params.id)) as OwnComment | undefined
+    if (!comment || (comment.capsule_id !== null && comment.user_id !== user.id)) throw new HttpError(404, '这条评论不在了')
+    if (comment.user_id !== user.id && !isAdmin(user)) throw new HttpError(403, '这不是你的评论')
+    return { user, comment }
+  }
+
+  router.add('POST', '/api/comments/:id/edit', (ctx) => {
+    const { user, comment } = ownComment(ctx)
+    const text = cleanText(ctx.body.text)
+    const sealed = comment.capsule_id !== null
+    const toSelf = sealed && db.prepare('SELECT 1 FROM capsules WHERE id = ? AND from_id = to_id').get(comment.capsule_id) !== undefined
+    if (!toSelf) checkVisible(text, blocked)
+    limit(`edit:${user.id}`, 12, MINUTE)
+    if (text !== (sealed ? unseal(capsuleKey, comment.text) : comment.text)) {
+      db.prepare('UPDATE comments SET text = ?, edited_at = ? WHERE id = ?').run(sealed ? seal(capsuleKey, text) : text, now(), comment.id)
+    }
+    const row = db.prepare(`SELECT ${commentColumns} FROM comments c JOIN users u ON u.id = c.user_id WHERE c.id = ?`).get(comment.id)
+    return toComment(row as unknown as CommentRow, sealed)
+  })
+
+  router.add('POST', '/api/comments/:id/delete', (ctx) => {
+    const { comment } = ownComment(ctx)
+    db.prepare('DELETE FROM comments WHERE id = ?').run(comment.id)
+    return { ok: true }
   })
 
   router.add('POST', '/api/messages/:id/report', (ctx) => {
@@ -472,7 +537,19 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     const result = db
       .prepare('INSERT INTO comments (capsule_id, user_id, text, created_at) VALUES (?, ?, ?, ?)')
       .run(capsule.id, user.id, seal(capsuleKey, text), now())
-    return { id: String(result.lastInsertRowid), author: user.name, text, createdAt: now() }
+    return { id: String(result.lastInsertRowid), author: user.name, text, createdAt: now(), edited: false }
+  })
+
+  router.add('POST', '/api/capsules/:id/delete', (ctx) => {
+    const user = need(ctx)
+    const id = idOf(ctx.params.id)
+    const capsule = db.prepare('SELECT from_id FROM capsules WHERE id = ? AND (from_id = ? OR to_id = ?)').get(id, user.id, user.id) as
+      | { from_id: number }
+      | undefined
+    if (!capsule) throw new HttpError(404, '没有找到这个胶囊')
+    if (capsule.from_id !== user.id) throw new HttpError(403, '只有封这个胶囊的人可以删')
+    db.prepare('DELETE FROM capsules WHERE id = ?').run(id)
+    return { ok: true }
   })
 
   // ---------- 管理 ----------
@@ -581,10 +658,11 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   }
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
-    const method = req.method ?? 'GET'
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'same-origin')
+    const url = URL.parse(req.url ?? '/', 'http://localhost')
+    if (!url) throw new HttpError(400, '请求格式不对')
+    const method = req.method ?? 'GET'
 
     if (!url.pathname.startsWith('/api/')) {
       if (!options.staticDir || (method !== 'GET' && method !== 'HEAD')) throw new HttpError(404, '没有找到')
@@ -603,8 +681,8 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
       // 经过反向代理时 Host 可能被改写，原来的域名在 X-Forwarded-Host 里；别的网站的页面加不了这个头
       const origin = req.headers.origin
       if (origin) {
-        const from = new URL(origin).host
-        if (from !== req.headers.host && from !== req.headers['x-forwarded-host']) throw new HttpError(403, '请求来源不对')
+        const from = URL.parse(origin)?.host
+        if (!from || (from !== req.headers.host && from !== req.headers['x-forwarded-host'])) throw new HttpError(403, '请求来源不对')
       }
       body = await readJson(req)
     }

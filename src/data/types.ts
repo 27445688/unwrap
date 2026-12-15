@@ -12,6 +12,7 @@ export interface Message {
   liked: boolean
   comments: number
   pinned: boolean
+  edited: boolean
 }
 
 export interface Comment {
@@ -19,6 +20,7 @@ export interface Comment {
   author: string
   text: string
   createdAt: number
+  edited: boolean
 }
 
 /** 封存的胶囊。列表里不带正文，到开封时间后才能用 openCapsule 取回 */

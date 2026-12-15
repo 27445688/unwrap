@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { banUser, dismissReports, hideMessage, listHidden, listReports } from '../data/api'
+import { banUser, deleteMessage, dismissReports, hideMessage, listHidden, listReports } from '../data/api'
 import type { ModerationItem } from '../data/types'
 import { messageOf } from '../lib/errors'
 import { HOLIDAYS, type Holiday, type HolidayId } from '../lib/holidays'
@@ -61,8 +61,8 @@ export function AdminPanel({
           <h2 className="font-display text-3xl">管理</h2>
           <p className="mt-1 text-sm text-ink-muted">
             {tab === 'reports'
-              ? `${holiday.short}留言墙上被举报、还没处理的留言。隐藏后别人就看不到了；停用账号后，这个人发过的留言和评论都不再显示，也不能再登录。`
-              : `${holiday.short}留言墙上已经隐藏的留言。隐藏错了、账号停用错了，都可以在这里恢复。`}
+              ? `${holiday.short}留言墙上被举报、还没处理的留言。隐藏后别人就看不到了，以后还能恢复；删除不能恢复。停用账号后，这个人发过的留言和评论都不再显示，也不能再登录。`
+              : `${holiday.short}留言墙上已经隐藏的留言。隐藏错了、账号停用错了，都可以在这里恢复；确定不要的可以删除，删除不能恢复。`}
           </p>
         </div>
         <Segmented
@@ -113,21 +113,6 @@ export function AdminPanel({
                   <button type="button" className="btn-ghost" onClick={() => act(dismissReports(item.id), '已忽略')}>
                     没问题，忽略
                   </button>
-                  {!item.authorBanned && (
-                    <button
-                      type="button"
-                      className="btn-ghost text-tint"
-                      onClick={() => {
-                        if (!window.confirm(`停用账号“${item.author}”？`)) return
-                        act(
-                          banUser(item.author).then(() => hideMessage(item.id)),
-                          '账号已停用',
-                        )
-                      }}
-                    >
-                      停用这个账号
-                    </button>
-                  )}
                 </>
               ) : item.authorBanned ? (
                 <button
@@ -143,6 +128,31 @@ export function AdminPanel({
               ) : (
                 <button type="button" className="btn-ghost" onClick={() => act(hideMessage(item.id, false), '已恢复显示')}>
                   恢复显示
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-ghost text-tint"
+                onClick={() => {
+                  if (!window.confirm(`删除“${item.author}”的这条留言？删掉以后不能恢复，下面的评论和点赞也一起删掉。`)) return
+                  act(deleteMessage(item.id), '已删除')
+                }}
+              >
+                删除留言
+              </button>
+              {tab === 'reports' && !item.authorBanned && (
+                <button
+                  type="button"
+                  className="btn-ghost text-tint"
+                  onClick={() => {
+                    if (!window.confirm(`停用账号“${item.author}”？`)) return
+                    act(
+                      banUser(item.author).then(() => hideMessage(item.id)),
+                      '账号已停用',
+                    )
+                  }}
+                >
+                  停用这个账号
                 </button>
               )}
             </div>

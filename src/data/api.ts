@@ -71,6 +71,10 @@ export const listMessages = (holiday: HolidayId, sort: WallSort, before?: string
 
 export const createMessage = (holiday: HolidayId, text: string) => post<Message>('/messages', { holiday, text })
 
+export const editMessage = (messageId: string, text: string) => post<Message>(`/messages/${messageId}/edit`, { text })
+
+export const deleteMessage = (messageId: string) => post(`/messages/${messageId}/delete`)
+
 export const toggleLike = (messageId: string) => post<{ liked: boolean; likes: number }>(`/messages/${messageId}/like`)
 
 export const listComments = (messageId: string) => get<Comment[]>(`/messages/${messageId}/comments`)
@@ -78,6 +82,10 @@ export const listComments = (messageId: string) => get<Comment[]>(`/messages/${m
 export const addComment = (messageId: string, text: string) => post<Comment>(`/messages/${messageId}/comments`, { text })
 
 export const reportMessage = (messageId: string) => post(`/messages/${messageId}/report`)
+
+export const editComment = (commentId: string, text: string) => post<Comment>(`/comments/${commentId}/edit`, { text })
+
+export const deleteComment = (commentId: string) => post(`/comments/${commentId}/delete`)
 
 // ---------- 胶囊 ----------
 
@@ -93,6 +101,8 @@ export const openCapsule = (capsuleId: string) => get<{ text: string }>(`/capsul
 export const listCapsuleComments = (capsuleId: string) => get<Comment[]>(`/capsules/${capsuleId}/comments`)
 
 export const addCapsuleComment = (capsuleId: string, text: string) => post<Comment>(`/capsules/${capsuleId}/comments`, { text })
+
+export const deleteCapsule = (capsuleId: string) => post(`/capsules/${capsuleId}/delete`)
 
 // ---------- 管理 ----------
 

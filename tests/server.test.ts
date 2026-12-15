@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -308,6 +308,45 @@ test('登录试错太多次会被限制；别的网站发来的请求一律拒�
   assert.equal((await client.get('/api/logout')).status, 405)
 })
 
+test('来路不明、格式不对的请求按情况拒绝，不报服务器错误', async () => {
+  const { client } = await signUp('遇到怪请求的人')
+  for (const origin of ['null', 'not a url']) {
+    assert.equal((await client.post('/api/messages', { holiday: 'christmas', text: '来源不明' }, { Origin: origin })).status, 403, `Origin: ${origin}`)
+  }
+  assert.equal((await client.post('/api/messages/%E0%A4%A/like')).status, 404)
+  assert.equal((await client.get('/api/messages/%zz/comments')).status, 404)
+  assert.equal((await fetch(`${base}//`)).status, 400)
+
+  const dir = mkdtempSync(join(tmpdir(), 'unwrap-'))
+  writeFileSync(join(dir, 'index.html'), '<title>首页</title>')
+  const site = createServer(createApp({ db: openDb(':memory:'), secret: randomBytes(32), staticDir: dir }))
+  await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve))
+  const page = await fetch(`http://127.0.0.1:${(site.address() as AddressInfo).port}/%E0%A4%A`)
+  assert.deepEqual([page.status, await page.text()], [200, '<title>首页</title>'], '认不出的路径回到首页')
+  site.close()
+  rmSync(dir, { recursive: true })
+})
+
+test('停用账号的评论不算在评论数里，恢复账号以后又算', async () => {
+  const { client: author } = await signUp('被人评论的人')
+  const { client: spammer } = await signUp('乱评论的人')
+  const admin = browser()
+  await admin.post('/api/login', { name: '站长本人', password: 'secret-123' })
+  const message = (await author.post('/api/messages', { holiday: 'newyear', text: '等评论' })).data
+  await author.post(`/api/messages/${message.id}/comments`, { text: '自己先评一条' })
+  await spammer.post(`/api/messages/${message.id}/comments`, { text: '乱评一条' })
+  const seen = async () => {
+    const wall = (await browser().get('/api/messages?holiday=newyear')).data as { id: string; comments: number }[]
+    const thread = (await browser().get(`/api/messages/${message.id}/comments`)).data as unknown[]
+    return [wall.find((m) => m.id === message.id)?.comments, thread.length]
+  }
+  assert.deepEqual(await seen(), [2, 2])
+  await admin.post('/api/admin/users/ban', { name: '乱评论的人' })
+  assert.deepEqual(await seen(), [1, 1], '评论数和看得到的评论条数一致')
+  await admin.post('/api/admin/users/ban', { name: '乱评论的人', banned: false })
+  assert.deepEqual(await seen(), [2, 2])
+})
+
 test('管理按节日分开；举报后留言还在；隐藏了可以恢复；置顶排在最前', async () => {
   const { client: writer } = await signUp('写留言的人')
   const { client: reader } = await signUp('路过的人')
@@ -371,18 +410,161 @@ test('置顶的留言再多，也不会从“最新”里漏掉', async () => {
   db.prepare("DELETE FROM messages WHERE text = '置顶过的一条'").run()
 })
 
-test('老数据库（没有置顶这一列）打开时会自动补上', () => {
+test('老数据库（没有置顶、编辑时间这几列）打开时会自动补上', () => {
   const dir = mkdtempSync(join(tmpdir(), 'unwrap-'))
   const old = new DatabaseSync(join(dir, 'old.db'))
   old.exec('CREATE TABLE messages (id INTEGER PRIMARY KEY, holiday TEXT NOT NULL, user_id INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, likes INTEGER NOT NULL DEFAULT 0, comments INTEGER NOT NULL DEFAULT 0)')
+  old.exec('CREATE TABLE comments (id INTEGER PRIMARY KEY, message_id INTEGER, capsule_id INTEGER, user_id INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0)')
   old.exec("INSERT INTO messages (holiday, user_id, text, created_at) VALUES ('christmas', 1, '旧留言', 1)")
+  old.exec("INSERT INTO comments (message_id, user_id, text, created_at) VALUES (1, 1, '旧评论', 1)")
   old.close()
   const reopened = openDb(join(dir, 'old.db'))
-  assert.deepEqual({ ...reopened.prepare('SELECT text, pinned_at FROM messages').get() }, { text: '旧留言', pinned_at: null })
+  assert.deepEqual({ ...reopened.prepare('SELECT text, pinned_at, edited_at FROM messages').get() }, { text: '旧留言', pinned_at: null, edited_at: null })
+  assert.deepEqual({ ...reopened.prepare('SELECT text, edited_at FROM comments').get() }, { text: '旧评论', edited_at: null })
   // 再打开一次也没问题
   reopened.close()
   openDb(join(dir, 'old.db')).close()
   rmSync(dir, { recursive: true })
+})
+
+async function signInAdmin() {
+  const admin = browser()
+  assert.equal((await admin.post('/api/login', { name: '站长本人', password: 'secret-123' })).status, 200)
+  return admin
+}
+
+test('留言的编辑和删除：本人和管理员可以，别人不行', async () => {
+  const { client: author } = await signUp('写了又想改的人')
+  const { client: other } = await signUp('想动别人留言的人')
+  const admin = await signInAdmin()
+  const onWall = async (id: string) =>
+    ((await other.get('/api/messages?holiday=christmas')).data as { id: string; text: string; edited: boolean }[]).find((m) => m.id === id)
+
+  const posted = (await author.post('/api/messages', { holiday: 'christmas', text: '第一版' })).data
+  assert.equal(posted.edited, false)
+  assert.equal((await browser().post(`/api/messages/${posted.id}/edit`, { text: '没登录的人改的' })).status, 401)
+  assert.equal((await browser().post(`/api/messages/${posted.id}/delete`)).status, 401)
+  assert.equal((await other.post(`/api/messages/${posted.id}/edit`, { text: '别人改的' })).status, 403)
+  assert.equal((await other.post(`/api/messages/${posted.id}/delete`)).status, 403)
+  assert.equal((await author.post(`/api/messages/${posted.id}/edit`, { text: '看这里 https://example.com' })).status, 400)
+  assert.equal((await author.post(`/api/messages/${posted.id}/edit`, { text: '   ' })).status, 400)
+
+  const same = await author.post(`/api/messages/${posted.id}/edit`, { text: '  第一版  ' })
+  assert.deepEqual([same.status, same.data.edited], [200, false], '内容没变，不算编辑过')
+  const edited = await author.post(`/api/messages/${posted.id}/edit`, { text: '第二版' })
+  assert.deepEqual([edited.status, edited.data.text, edited.data.edited, edited.data.author], [200, '第二版', true, '写了又想改的人'])
+  const byAdmin = await admin.post(`/api/messages/${posted.id}/edit`, { text: '管理员改的第三版' })
+  assert.deepEqual([byAdmin.status, byAdmin.data.author], [200, '写了又想改的人'], '管理员改了以后，署名仍然是原作者')
+  assert.deepEqual(await onWall(posted.id), { ...(await onWall(posted.id)), text: '管理员改的第三版', edited: true })
+
+  await other.post(`/api/messages/${posted.id}/like`)
+  await other.post(`/api/messages/${posted.id}/comments`, { text: '评论一条' })
+  await other.post(`/api/messages/${posted.id}/report`)
+  const attached = () =>
+    ['likes', 'comments', 'reports'].map((table) => (db.prepare(`SELECT count(*) AS n FROM ${table} WHERE message_id = ?`).get(Number(posted.id)) as { n: number }).n)
+  assert.deepEqual(attached(), [1, 1, 1])
+  assert.equal((await author.post(`/api/messages/${posted.id}/delete`)).status, 200)
+  assert.equal(await onWall(posted.id), undefined)
+  assert.deepEqual(attached(), [0, 0, 0], '点赞、评论、举报跟着留言一起删掉')
+  assert.equal((await author.post(`/api/messages/${posted.id}/delete`)).status, 404)
+  assert.equal((await author.post(`/api/messages/${posted.id}/edit`, { text: '已经删掉了' })).status, 404)
+
+  const hidden = (await author.post('/api/messages', { holiday: 'christmas', text: '会被隐藏的一条' })).data
+  await admin.post(`/api/admin/messages/${hidden.id}/hide`)
+  assert.equal((await author.post(`/api/messages/${hidden.id}/edit`, { text: '隐藏以后想改' })).status, 404)
+  assert.equal((await author.post(`/api/messages/${hidden.id}/delete`)).status, 404)
+  assert.equal((await admin.post(`/api/messages/${hidden.id}/delete`)).status, 200, '管理员可以删已经隐藏的留言')
+  assert.ok(!((await admin.get('/api/admin/hidden?holiday=christmas')).data as { id: string }[]).some((m) => m.id === hidden.id))
+
+  const others = (await author.post('/api/messages', { holiday: 'christmas', text: '管理员要删的一条' })).data
+  assert.equal((await admin.post(`/api/messages/${others.id}/delete`)).status, 200)
+  assert.equal(await onWall(others.id), undefined)
+})
+
+test('评论的编辑和删除：留言墙上本人和管理员可以，胶囊里只有本人可以', async () => {
+  const { client: writer } = await signUp('写评论的人')
+  const { client: other } = await signUp('看评论的人')
+  const admin = await signInAdmin()
+  const message = (await writer.post('/api/messages', { holiday: 'spring', text: '下面会有评论' })).data
+  const first = (await writer.post(`/api/messages/${message.id}/comments`, { text: '第一版评论' })).data
+  const second = (await other.post(`/api/messages/${message.id}/comments`, { text: '别人的评论' })).data
+  assert.equal(first.edited, false)
+  const thread = async (path: string, client = browser()) =>
+    ((await client.get(path)).data as { author: string; text: string; edited: boolean }[]).map((c) => [c.author, c.text, c.edited])
+  const counted = async () =>
+    ((await browser().get('/api/messages?holiday=spring')).data as { id: string; comments: number }[]).find((m) => m.id === message.id)?.comments
+
+  assert.equal((await browser().post(`/api/comments/${first.id}/edit`, { text: '没登录的人改的' })).status, 401)
+  assert.equal((await other.post(`/api/comments/${first.id}/edit`, { text: '别人改的' })).status, 403)
+  assert.equal((await other.post(`/api/comments/${first.id}/delete`)).status, 403)
+  assert.equal((await writer.post(`/api/comments/${first.id}/edit`, { text: 'http://x.cn' })).status, 400)
+  const edited = await writer.post(`/api/comments/${first.id}/edit`, { text: '第二版评论' })
+  assert.deepEqual([edited.status, edited.data.text, edited.data.edited], [200, '第二版评论', true])
+  const byAdmin = await admin.post(`/api/comments/${second.id}/edit`, { text: '管理员改过的评论' })
+  assert.deepEqual([byAdmin.status, byAdmin.data.author], [200, '看评论的人'], '管理员改了以后，署名仍然是原作者')
+  assert.deepEqual(await thread(`/api/messages/${message.id}/comments`), [
+    ['写评论的人', '第二版评论', true],
+    ['看评论的人', '管理员改过的评论', true],
+  ])
+  assert.equal(await counted(), 2)
+  assert.equal((await writer.post(`/api/comments/${first.id}/delete`)).status, 200)
+  assert.equal(await counted(), 1, '留言上的评论数跟着减')
+  assert.equal((await admin.post(`/api/comments/${second.id}/delete`)).status, 200)
+  assert.deepEqual(await thread(`/api/messages/${message.id}/comments`), [])
+  assert.equal(await counted(), 0)
+  assert.equal((await writer.post(`/api/comments/${first.id}/delete`)).status, 404)
+
+  const gift = (await writer.post('/api/capsules', { holiday: 'spring', text: '拆开以后聊两句', to: '看评论的人' })).data
+  const start = clock
+  clock = at('2027-02-06T00:00:01+08:00')
+  const mine = (await writer.post(`/api/capsules/${gift.id}/comments`, { text: '胶囊里的第一版' })).data
+  await other.post(`/api/capsules/${gift.id}/comments`, { text: '收到啦' })
+  assert.equal((await other.post(`/api/comments/${mine.id}/edit`, { text: '好友改的' })).status, 404)
+  assert.equal((await other.post(`/api/comments/${mine.id}/delete`)).status, 404)
+  assert.equal((await admin.post(`/api/comments/${mine.id}/edit`, { text: '管理员改的' })).status, 404, '管理员不碰胶囊里的评论')
+  assert.equal((await admin.post(`/api/comments/${mine.id}/delete`)).status, 404)
+  assert.equal((await writer.post(`/api/comments/${mine.id}/edit`, { text: '加微信聊' })).status, 400)
+  const sealedEdit = await writer.post(`/api/comments/${mine.id}/edit`, { text: '胶囊里的第二版' })
+  assert.deepEqual([sealedEdit.status, sealedEdit.data.text, sealedEdit.data.edited], [200, '胶囊里的第二版', true])
+  const stored = db.prepare('SELECT text FROM comments WHERE id = ?').get(Number(mine.id)) as { text: string }
+  assert.ok(!stored.text.includes('第二版'), '改过以后存的仍然是密文')
+  assert.deepEqual(await thread(`/api/capsules/${gift.id}/comments`, other), [
+    ['写评论的人', '胶囊里的第二版', true],
+    ['看评论的人', '收到啦', false],
+  ])
+  assert.equal((await writer.post(`/api/comments/${mine.id}/delete`)).status, 200)
+  assert.deepEqual(await thread(`/api/capsules/${gift.id}/comments`, other), [['看评论的人', '收到啦', false]])
+  clock = start
+})
+
+test('胶囊只有封的人能删；送给好友的删掉以后，两边都没有了', async () => {
+  const { client: giver } = await signUp('后悔送礼的人')
+  const { client: friend } = await signUp('等着收礼的人')
+  const { client: stranger } = await signUp('不相干的人')
+  const admin = await signInAdmin()
+  const listed = async (client: ReturnType<typeof browser>) => ((await client.get('/api/capsules')).data as { id: string }[]).map((c) => c.id)
+
+  const gift = (await giver.post('/api/capsules', { holiday: 'spring', text: '写错了，想撤回', to: '等着收礼的人' })).data
+  const own = (await giver.post('/api/capsules', { holiday: 'spring', text: '给春节那天的自己' })).data
+  assert.deepEqual(await listed(friend), [gift.id])
+  assert.equal((await browser().post(`/api/capsules/${gift.id}/delete`)).status, 401)
+  assert.equal((await stranger.post(`/api/capsules/${gift.id}/delete`)).status, 404)
+  assert.equal((await admin.post(`/api/capsules/${gift.id}/delete`)).status, 404, '管理员不碰别人的胶囊')
+  assert.equal((await friend.post(`/api/capsules/${gift.id}/delete`)).status, 403)
+  assert.equal((await giver.post(`/api/capsules/${gift.id}/delete`)).status, 200, '没到开封时间也能删')
+  assert.deepEqual(await listed(friend), [])
+  assert.deepEqual(await listed(giver), [own.id])
+  assert.equal((await giver.post(`/api/capsules/${gift.id}/delete`)).status, 404)
+
+  const start = clock
+  clock = at('2027-02-06T00:00:01+08:00')
+  assert.equal((await giver.post(`/api/capsules/${own.id}/comments`, { text: '拆开以后写的' })).status, 200)
+  const comments = () => (db.prepare('SELECT count(*) AS n FROM comments WHERE capsule_id = ?').get(Number(own.id)) as { n: number }).n
+  assert.equal(comments(), 1)
+  assert.equal((await giver.post(`/api/capsules/${own.id}/delete`)).status, 200)
+  assert.equal(comments(), 0, '胶囊下面的评论跟着一起删掉')
+  assert.deepEqual(await listed(giver), [])
+  clock = start
 })
 
 test('拨时间的接口只在开发时存在', async () => {
@@ -415,4 +597,24 @@ test('零散的工具函数', () => {
   assert.throws(() => unseal(randomBytes(32), sealed))
   assert.equal(cleanText('a\u0000b\tc'), 'ab\tc')
   assert.throws(() => cleanText('   \n '))
+})
+
+test('常回来的人，登录状态连同浏览器里的 Cookie 一起续期', async () => {
+  await signUp('常回来的人')
+  const login = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.9.9.9' },
+    body: JSON.stringify({ name: '常回来的人', password: 'secret-123' }),
+  })
+  const cookie = login.headers.get('set-cookie')!.split(';')[0]
+  const me = () => fetch(`${base}/api/me`, { headers: { Cookie: cookie } })
+  const day = 86_400_000
+  const start = clock
+  clock = start + 80 * day
+  assert.equal((await me()).headers.get('set-cookie'), null, '有效期还剩一多半，不用续')
+  clock = start + 100 * day
+  assert.ok((await me()).headers.get('set-cookie')?.startsWith(`${cookie}; Path=/; Max-Age=15552000`), '续期时浏览器里的 Cookie 也要续上')
+  clock = start + 250 * day
+  assert.equal(((await (await me()).json()) as { user: { name: string } | null }).user?.name, '常回来的人', '续过以后，过了最初的 180 天仍然登录着')
+  clock = start
 })
