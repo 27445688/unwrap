@@ -11,6 +11,7 @@ export interface Message {
   likes: number
   liked: boolean
   comments: number
+  pinned: boolean
 }
 
 export interface Comment {
@@ -37,8 +38,8 @@ export interface SessionUser {
   admin: boolean
 }
 
-/** 被举报的留言（管理员可见） */
-export interface Report {
+/** 被举报的、或者已经隐藏的留言（管理员可见） */
+export interface ModerationItem {
   id: string
   holiday: HolidayId
   author: string

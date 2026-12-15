@@ -23,6 +23,8 @@ export function Wall({
   freshId,
   canPost,
   onCompose,
+  moderationRev,
+  onModerated,
 }: {
   holiday: Holiday
   /** 当前登录的账号名。换了人要重新拉一遍：每条留言“我赞没赞过”因人而异 */
@@ -32,6 +34,8 @@ export function Wall({
   freshId: string | null
   canPost: boolean
   onCompose: () => void
+  moderationRev: number
+  onModerated: () => void
 }) {
   const [tab, setTab] = useState<WallSort>('new')
   const [seenRev, setSeenRev] = useState(rev)
@@ -48,13 +52,13 @@ export function Wall({
     let alive = true
     listMessages(holiday.id, tab)
       .then((items) => {
-        if (alive) setLoaded({ key, items, more: tab === 'new' && items.length === PAGE_SIZE })
+        if (alive) setLoaded({ key, items, more: tab === 'new' && items.filter((m) => !m.pinned).length === PAGE_SIZE })
       })
       .catch((error: unknown) => toast(messageOf(error)))
     return () => {
       alive = false
     }
-  }, [holiday.id, tab, rev, key, viewer])
+  }, [holiday.id, tab, rev, key, viewer, moderationRev])
 
   async function loadMore() {
     if (!loaded) return
@@ -113,6 +117,7 @@ export function Wall({
             message={message}
             rank={tab === 'top' ? i + 1 : undefined}
             fresh={message.id === freshId}
+            onModerated={onModerated}
           />
         ))}
       </div>

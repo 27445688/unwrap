@@ -2,7 +2,7 @@
 import { syncClock } from '../lib/clock'
 import type { HolidayId } from '../lib/holidays'
 import { solveChallenge } from '../lib/pow'
-import type { Capsule, Comment, Message, Report, SessionUser, WallSort } from './types'
+import type { Capsule, Comment, Message, ModerationItem, SessionUser, WallSort } from './types'
 
 /** 接口返回的错误；message 是可以直接给用户看的中文 */
 export class ApiError extends Error {
@@ -62,7 +62,7 @@ export const resetPassword = (name: string, recoveryCode: string, password: stri
 
 // ---------- 留言墙 ----------
 
-/** 每页的条数。返回的条数等于它，说明后面可能还有 */
+/** 每页的条数。返回的留言里没置顶的条数等于它，说明后面可能还有（置顶的都在第一页，不占这个数） */
 export const PAGE_SIZE = 60
 
 /** before 传上一页最后一条的 id，取更早的一页（只对按最新排序有效） */
@@ -96,7 +96,11 @@ export const addCapsuleComment = (capsuleId: string, text: string) => post<Comme
 
 // ---------- 管理 ----------
 
-export const listReports = () => get<Report[]>('/admin/reports')
+export const listReports = (holiday: HolidayId) => get<ModerationItem[]>(`/admin/reports?holiday=${holiday}`)
+
+export const listHidden = (holiday: HolidayId) => get<ModerationItem[]>(`/admin/hidden?holiday=${holiday}`)
+
+export const pinMessage = (messageId: string, pinned: boolean) => post(`/admin/messages/${messageId}/pin`, { pinned })
 
 export const hideMessage = (messageId: string, hidden = true) => post(`/admin/messages/${messageId}/hide`, { hidden })
 

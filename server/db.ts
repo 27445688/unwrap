@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS messages (
   text TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   hidden INTEGER NOT NULL DEFAULT 0,
+  -- 管理员置顶的时间；没置顶是 NULL
+  pinned_at INTEGER,
   -- 点赞数和评论数存一份在这里，排榜单时不用每次去数
   likes INTEGER NOT NULL DEFAULT 0,
   comments INTEGER NOT NULL DEFAULT 0
@@ -81,6 +83,9 @@ export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
   db.exec(SCHEMA)
+  // 老的数据库是在加“置顶”之前建的，表里没有这一列：补上
+  const columns = db.prepare('PRAGMA table_info(messages)').all() as unknown as { name: string }[]
+  if (!columns.some((column) => column.name === 'pinned_at')) db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER')
   return db
 }
 

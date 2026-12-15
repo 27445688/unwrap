@@ -36,6 +36,7 @@ export default function App() {
   const { user, asking } = useSession()
   const [heroBox, setHeroBox] = useState<ContentBox | null>(null)
   const [replay, setReplay] = useState(0)
+  const [moderationRev, setModerationRev] = useState(0)
   const hero = useRef<HTMLElement>(null)
 
   // 配色跟着节日走（见 index.css 里的 data-holiday）
@@ -112,6 +113,13 @@ export default function App() {
     setOwned((current) => ({ ...current, list: [...current.list, capsule] }))
   }
 
+  function onSelect(id: HolidayId) {
+    picked.current = true
+    setHolidayId(id)
+  }
+
+  const onModerated = () => setModerationRev((n) => n + 1)
+
   return (
     <>
       <SceneStage
@@ -127,10 +135,7 @@ export default function App() {
             ref={hero}
             holiday={holiday}
             capsules={capsules}
-            onSelect={(id) => {
-              picked.current = true
-              setHolidayId(id)
-            }}
+            onSelect={onSelect}
             onCompose={setCompose}
             onReplay={() => setReplay((n) => n + 1)}
             onLayout={(right, bottom, floor) =>
@@ -148,8 +153,10 @@ export default function App() {
               freshId={freshId}
               canPost={phaseOf(holiday, now()) !== 'past'}
               onCompose={() => setCompose('public')}
+              moderationRev={moderationRev}
+              onModerated={onModerated}
             />
-            {user?.admin && <AdminPanel />}
+            {user?.admin && <AdminPanel holiday={holiday} rev={moderationRev} onChanged={onModerated} onSelect={onSelect} />}
             <footer className="px-5 pt-6 pb-10 text-center text-xs leading-relaxed text-ink-faint">
               <p>Unwrap 拆封日 · 现在封好，过节见</p>
               <p>所有倒计时和开封时间均为北京时间</p>

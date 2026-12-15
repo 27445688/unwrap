@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { DatabaseSync } from 'node:sqlite'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { createApp } from '../server/app.ts'
 import { cleanName, leadingZeroBits, nameKey } from '../server/auth.ts'
@@ -262,22 +265,27 @@ test('举报和管理：隐藏留言、停用账号', async () => {
   assert.equal((await reader.post(`/api/messages/${bad.id}/report`)).status, 200)
   assert.equal((await reader.post(`/api/messages/${bad.id}/report`)).status, 200)
 
-  assert.equal((await reader.get('/api/admin/reports')).status, 403)
+  assert.equal((await reader.get('/api/admin/reports?holiday=christmas')).status, 403)
   assert.equal((await reader.post(`/api/admin/messages/${bad.id}/hide`)).status, 403)
-  const reports = (await admin.get('/api/admin/reports')).data
+  const reports = (await admin.get('/api/admin/reports?holiday=christmas')).data
   assert.deepEqual(reports.map((r: { id: string; reports: number }) => [r.id, r.reports]), [[bad.id, 1]])
 
   assert.equal((await admin.post(`/api/admin/messages/${bad.id}/hide`)).status, 200)
   const ids = async () => (await reader.get('/api/messages?holiday=christmas')).data.map((m: { id: string }) => m.id)
   assert.ok(!(await ids()).includes(bad.id))
   assert.ok((await ids()).includes(fine.id))
-  assert.equal((await admin.get('/api/admin/reports')).data.length, 0)
+  assert.equal((await admin.get('/api/admin/reports?holiday=christmas')).data.length, 0)
 
   assert.equal((await admin.post('/api/admin/users/ban', { name: '捣乱的人' })).status, 200)
   assert.ok(!(await ids()).includes(fine.id))
   assert.equal((await troll.get('/api/me')).data.user, null)
   assert.equal((await browser().post('/api/login', { name: '捣乱的人', password: 'secret-123' })).status, 403)
   assert.equal((await admin.post('/api/admin/users/ban', { name: '站长本人' })).status, 400)
+
+  assert.equal((await admin.post('/api/admin/users/ban', { name: '捣乱的人', banned: false })).status, 200)
+  assert.ok((await ids()).includes(fine.id), '账号恢复后，这个人的留言重新显示')
+  assert.ok(!(await ids()).includes(bad.id), '单独隐藏的那条仍然隐藏着')
+  assert.equal((await browser().post('/api/login', { name: '捣乱的人', password: 'secret-123' })).status, 200)
 })
 
 test('登录试错太多次会被限制；别的网站发来的请求一律拒绝', async () => {
@@ -298,6 +306,83 @@ test('登录试错太多次会被限制；别的网站发来的请求一律拒�
   assert.equal((await client.post('/api/messages', { holiday: 'christmas', text: '经过代理' }, proxied)).status, 200)
   assert.equal((await client.get('/api/nothing')).status, 404)
   assert.equal((await client.get('/api/logout')).status, 405)
+})
+
+test('管理按节日分开；举报后留言还在；隐藏了可以恢复；置顶排在最前', async () => {
+  const { client: writer } = await signUp('写留言的人')
+  const { client: reader } = await signUp('路过的人')
+  const { client: admin } = await signUp('站长本人', 'secret-123').catch(() => ({ client: browser() }))
+  if ((await admin.get('/api/me')).data.user === null) await admin.post('/api/login', { name: '站长本人', password: 'secret-123' })
+  const post = async (holiday: string, text: string) => (await writer.post('/api/messages', { holiday, text })).data.id as string
+  const wall = async (holiday: string) => (await reader.get(`/api/messages?holiday=${holiday}`)).data as { id: string; pinned: boolean }[]
+  const queue = async (kind: string, holiday: string) =>
+    ((await admin.get(`/api/admin/${kind}?holiday=${holiday}`)).data as { id: string }[]).map((r) => r.id)
+
+  const spring = await post('spring', '春节墙上被误举报的一条')
+  const newyear = await post('newyear', '元旦墙上的一条')
+  await reader.post(`/api/messages/${spring}/report`)
+
+  // 举报之后留言还在墙上，等管理员来看
+  assert.ok((await wall('spring')).some((m) => m.id === spring))
+  // 春节的举报只出现在春节的管理里
+  assert.deepEqual(await queue('reports', 'spring'), [spring])
+  assert.deepEqual(await queue('reports', 'newyear'), [])
+  assert.equal((await admin.get('/api/admin/reports')).status, 400)
+
+  // 隐藏：墙上没有了，出现在“已隐藏”里（也只在春节那边）
+  await admin.post(`/api/admin/messages/${spring}/hide`)
+  assert.ok(!(await wall('spring')).some((m) => m.id === spring))
+  assert.deepEqual(await queue('reports', 'spring'), [])
+  assert.deepEqual(await queue('hidden', 'spring'), [spring])
+  assert.deepEqual(await queue('hidden', 'newyear'), [])
+  assert.equal((await reader.get('/api/admin/hidden?holiday=spring')).status, 403)
+
+  // 恢复：回到墙上，“已隐藏”里没有了
+  await admin.post(`/api/admin/messages/${spring}/hide`, { hidden: false })
+  assert.ok((await wall('spring')).some((m) => m.id === spring))
+  assert.deepEqual(await queue('hidden', 'spring'), [])
+
+  // 置顶：只有管理员能置顶；置顶的排在最前面，取消后回到原来的位置。
+  // 元旦墙上还有前面的测试留下的留言，都比这两条早，所以只看最前面的两条
+  const later = await post('newyear', '元旦墙上后发的一条')
+  const front = async (sort: string) =>
+    ((await reader.get(`/api/messages?holiday=newyear&sort=${sort}`)).data as { id: string; pinned: boolean }[]).slice(0, 2).map((m) => [m.id, m.pinned])
+  const older = async () => ((await reader.get(`/api/messages?holiday=newyear&before=${later}`)).data as { id: string }[]).map((m) => m.id)
+  assert.deepEqual(await front('new'), [[later, false], [newyear, false]])
+  assert.ok((await older()).includes(newyear))
+  assert.equal((await reader.post(`/api/admin/messages/${newyear}/pin`)).status, 403)
+  assert.equal((await admin.post(`/api/admin/messages/${newyear}/pin`)).status, 200)
+  assert.deepEqual(await front('new'), [[newyear, true], [later, false]])
+  assert.deepEqual(await front('top'), [[later, false], [newyear, true]], '榜单不受置顶影响，只带着置顶的标记')
+  // 往前翻页时不会再把置顶的带出来
+  assert.ok(!(await older()).includes(newyear))
+  await admin.post(`/api/admin/messages/${newyear}/pin`, { pinned: false })
+  assert.deepEqual(await front('new'), [[later, false], [newyear, false]])
+})
+
+test('置顶的留言再多，也不会从“最新”里漏掉', async () => {
+  const { client } = await signUp('爱置顶的人')
+  const author = (db.prepare('SELECT id FROM users WHERE name = ?').get('爱置顶的人') as { id: number }).id
+  const insert = db.prepare("INSERT INTO messages (holiday, user_id, text, created_at, pinned_at) VALUES ('spring', ?, '置顶过的一条', ?, ?)")
+  const ids = Array.from({ length: 30 }, (_, i) => String(insert.run(author, clock, clock + i).lastInsertRowid))
+  const pinned = ((await client.get('/api/messages?holiday=spring')).data as { id: string; pinned: boolean }[]).filter((m) => m.pinned)
+  // 后置顶的在上
+  assert.deepEqual(pinned.map((m) => m.id), ids.toReversed())
+  db.prepare("DELETE FROM messages WHERE text = '置顶过的一条'").run()
+})
+
+test('老数据库（没有置顶这一列）打开时会自动补上', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'unwrap-'))
+  const old = new DatabaseSync(join(dir, 'old.db'))
+  old.exec('CREATE TABLE messages (id INTEGER PRIMARY KEY, holiday TEXT NOT NULL, user_id INTEGER NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, likes INTEGER NOT NULL DEFAULT 0, comments INTEGER NOT NULL DEFAULT 0)')
+  old.exec("INSERT INTO messages (holiday, user_id, text, created_at) VALUES ('christmas', 1, '旧留言', 1)")
+  old.close()
+  const reopened = openDb(join(dir, 'old.db'))
+  assert.deepEqual({ ...reopened.prepare('SELECT text, pinned_at FROM messages').get() }, { text: '旧留言', pinned_at: null })
+  // 再打开一次也没问题
+  reopened.close()
+  openDb(join(dir, 'old.db')).close()
+  rmSync(dir, { recursive: true })
 })
 
 test('拨时间的接口只在开发时存在', async () => {

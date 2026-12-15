@@ -225,12 +225,17 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
 
   // ---------- 留言墙 ----------
 
-  const messageColumns = `m.id, m.holiday, u.name AS author, m.text, m.created_at, m.likes, m.comments,
+  const messageColumns = `m.id, m.holiday, u.name AS author, m.text, m.created_at, m.likes, m.comments, m.pinned_at,
     EXISTS (SELECT 1 FROM likes l WHERE l.message_id = m.id AND l.user_id = :viewer) AS liked`
   const visible = 'm.hidden = 0 AND u.banned = 0'
   const listNew = db.prepare(
     `SELECT ${messageColumns} FROM messages m JOIN users u ON u.id = m.user_id
-     WHERE m.holiday = :holiday AND ${visible} AND m.id < :before ORDER BY m.id DESC LIMIT ${PAGE}`,
+     WHERE m.holiday = :holiday AND ${visible} AND m.pinned_at IS NULL AND m.id < :before ORDER BY m.id DESC LIMIT ${PAGE}`,
+  )
+  // 置顶的留言：排在“最新”的最前面，后置顶的在上
+  const listPinned = db.prepare(
+    `SELECT ${messageColumns} FROM messages m JOIN users u ON u.id = m.user_id
+     WHERE m.holiday = :holiday AND ${visible} AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC`,
   )
   const listTop = db.prepare(
     `SELECT ${messageColumns} FROM messages m JOIN users u ON u.id = m.user_id
@@ -248,6 +253,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     created_at: number
     likes: number
     comments: number
+    pinned_at: number | null
     liked: number
   }
   const toMessage = (row: MessageRow) => ({
@@ -259,6 +265,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     likes: row.likes,
     liked: row.liked === 1,
     comments: row.comments,
+    pinned: row.pinned_at !== null,
   })
 
   const needMessage = (id: number, viewerId: number): MessageRow => {
@@ -273,9 +280,11 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     if (ctx.url.searchParams.get('sort') === 'top') {
       return (listTop.all({ holiday: holiday.id, viewer: viewerId }) as unknown as MessageRow[]).map(toMessage)
     }
-    // before 是上一页最后一条的 id：从它往前再取一页
-    const before = Number(ctx.url.searchParams.get('before')) || Number.MAX_SAFE_INTEGER
-    return (listNew.all({ holiday: holiday.id, viewer: viewerId, before }) as unknown as MessageRow[]).map(toMessage)
+    // before 是上一页最后一条的 id：从它往前再取一页。第一页的最前面是置顶的留言
+    const before = Number(ctx.url.searchParams.get('before'))
+    const page = listNew.all({ holiday: holiday.id, viewer: viewerId, before: before || Number.MAX_SAFE_INTEGER }) as unknown as MessageRow[]
+    const pinned = before ? [] : (listPinned.all({ holiday: holiday.id, viewer: viewerId }) as unknown as MessageRow[])
+    return [...pinned, ...page].map(toMessage)
   })
 
   router.add('POST', '/api/messages', (ctx) => {
@@ -468,26 +477,57 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
 
   // ---------- 管理 ----------
 
+  // 三个节日的留言墙各管各的：这两个列表都只看 holiday 那一面墙
+  interface ModerationRow extends MessageRow {
+    banned: number
+    reports: number
+  }
+  const toModeration = (row: ModerationRow, hidden: boolean) => ({
+    id: String(row.id),
+    holiday: row.holiday,
+    author: row.author,
+    text: row.text,
+    createdAt: row.created_at,
+    hidden,
+    authorBanned: row.banned === 1,
+    reports: row.reports,
+  })
+
+  // 被举报、还没处理的留言。举报之后留言照常显示，等管理员来看
   router.add('GET', '/api/admin/reports', (ctx) => {
     needAdmin(ctx)
     const rows = db
       .prepare(
-        `SELECT m.id, m.holiday, u.name AS author, m.text, m.created_at, m.hidden, u.banned,
+        `SELECT m.id, m.holiday, u.name AS author, m.text, m.created_at, u.banned,
            count(r.id) AS reports, max(r.created_at) AS reported_at
          FROM reports r JOIN messages m ON m.id = r.message_id JOIN users u ON u.id = m.user_id
-         WHERE r.resolved = 0 GROUP BY m.id ORDER BY reported_at DESC LIMIT 100`,
+         WHERE r.resolved = 0 AND m.hidden = 0 AND m.holiday = ? GROUP BY m.id ORDER BY reported_at DESC LIMIT 100`,
       )
-      .all() as unknown as (MessageRow & { hidden: number; banned: number; reports: number; reported_at: number })[]
-    return rows.map((row) => ({
-      id: String(row.id),
-      holiday: row.holiday,
-      author: row.author,
-      text: row.text,
-      createdAt: row.created_at,
-      hidden: row.hidden === 1,
-      authorBanned: row.banned === 1,
-      reports: row.reports,
-    }))
+      .all(holidayOf(ctx.url.searchParams.get('holiday')).id) as unknown as ModerationRow[]
+    return rows.map((row) => toModeration(row, false))
+  })
+
+  // 已经隐藏的留言：隐藏错了可以从这里恢复
+  router.add('GET', '/api/admin/hidden', (ctx) => {
+    needAdmin(ctx)
+    const rows = db
+      .prepare(
+        `SELECT m.id, m.holiday, u.name AS author, m.text, m.created_at, u.banned, 0 AS reports
+         FROM messages m JOIN users u ON u.id = m.user_id
+         WHERE m.hidden = 1 AND m.holiday = ? ORDER BY m.id DESC LIMIT 100`,
+      )
+      .all(holidayOf(ctx.url.searchParams.get('holiday')).id) as unknown as ModerationRow[]
+    return rows.map((row) => toModeration(row, true))
+  })
+
+  // 置顶或取消置顶
+  router.add('POST', '/api/admin/messages/:id/pin', (ctx) => {
+    needAdmin(ctx)
+    const changed = db
+      .prepare('UPDATE messages SET pinned_at = ? WHERE id = ?')
+      .run(ctx.body.pinned === false ? null : now(), idOf(ctx.params.id)).changes
+    if (!changed) throw new HttpError(404, '这条留言不在了')
+    return { ok: true }
   })
 
   // 隐藏或恢复一条留言，并把针对它的举报标为已处理

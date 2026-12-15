@@ -1,6 +1,6 @@
-import { EyeOff, Flag, Heart, MessageCircle } from 'lucide-react'
+import { EyeOff, Flag, Heart, MessageCircle, Pin } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { addComment, hideMessage, listComments, reportMessage, toggleLike } from '../data/api'
+import { addComment, hideMessage, listComments, pinMessage, reportMessage, toggleLike } from '../data/api'
 import type { Message } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
@@ -11,7 +11,17 @@ import { toast } from '../lib/toast'
 import { fxBurst } from '../scene/fx'
 import { Avatar, CommentThread } from './CommentThread'
 
-export function MessageCard({ message, rank, fresh }: { message: Message; rank?: number; fresh: boolean }) {
+export function MessageCard({
+  message,
+  rank,
+  fresh,
+  onModerated,
+}: {
+  message: Message
+  rank?: number
+  fresh: boolean
+  onModerated: () => void
+}) {
   const { user } = useSession()
   const [gone, setGone] = useState(false)
   const [like, setLike] = useState({ liked: message.liked, likes: message.likes })
@@ -20,6 +30,7 @@ export function MessageCard({ message, rank, fresh }: { message: Message; rank?:
   const [touched, setTouched] = useState(false)
   if (source !== message) {
     setSource(message)
+    setGone(false)
     if (!touched) setLike({ liked: message.liked, likes: message.likes })
   }
   const [bumps, setBumps] = useState(0)
@@ -67,6 +78,18 @@ export function MessageCard({ message, rank, fresh }: { message: Message; rank?:
     try {
       await hideMessage(message.id)
       setGone(true)
+      toast('已隐藏，可以在下面的管理里恢复')
+      onModerated()
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
+  async function onPin() {
+    try {
+      await pinMessage(message.id, !message.pinned)
+      toast(message.pinned ? '已取消置顶' : '已置顶')
+      onModerated()
     } catch (error) {
       toast(messageOf(error))
     }
@@ -82,9 +105,15 @@ export function MessageCard({ message, rank, fresh }: { message: Message; rank?:
           <p className="truncate text-sm font-medium">{message.author}</p>
           <p className="text-xs text-ink-faint">{timeAgo(message.createdAt, nowMs)}</p>
         </div>
+        {message.pinned && (
+          <span className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-gold/40 px-2 py-0.5 text-xs text-gold">
+            <Pin size={12} aria-hidden="true" />
+            置顶
+          </span>
+        )}
         {rank !== undefined && (
           <span
-            className={`font-display ml-auto text-3xl leading-none ${podium ? 'text-gold-gradient' : 'text-ink-faint'}`}
+            className={`font-display text-3xl leading-none ${message.pinned ? '' : 'ml-auto'} ${podium ? 'text-gold-gradient' : 'text-ink-faint'}`}
             aria-label={`第 ${rank} 名`}
           >
             {rank}
@@ -134,15 +163,27 @@ export function MessageCard({ message, rank, fresh }: { message: Message; rank?:
         </button>
         <span className="flex-1" />
         {user?.admin && (
-          <button
-            type="button"
-            aria-label="隐藏这条留言"
-            title="隐藏这条留言"
-            onClick={() => void onHide()}
-            className="inline-grid size-11 place-items-center rounded-full text-ink-faint transition-colors hover:bg-raised hover:text-ink"
-          >
-            <EyeOff size={16} aria-hidden="true" />
-          </button>
+          <>
+            <button
+              type="button"
+              aria-pressed={message.pinned}
+              aria-label={message.pinned ? '取消置顶' : '置顶这条留言'}
+              title={message.pinned ? '取消置顶' : '置顶这条留言'}
+              onClick={() => void onPin()}
+              className={`inline-grid size-11 place-items-center rounded-full transition-colors hover:bg-raised hover:text-ink ${message.pinned ? 'text-gold' : 'text-ink-faint'}`}
+            >
+              <Pin size={16} aria-hidden="true" fill={message.pinned ? 'currentColor' : 'none'} />
+            </button>
+            <button
+              type="button"
+              aria-label="隐藏这条留言"
+              title="隐藏这条留言"
+              onClick={() => void onHide()}
+              className="inline-grid size-11 place-items-center rounded-full text-ink-faint transition-colors hover:bg-raised hover:text-ink"
+            >
+              <EyeOff size={16} aria-hidden="true" />
+            </button>
+          </>
         )}
         <button
           type="button"
