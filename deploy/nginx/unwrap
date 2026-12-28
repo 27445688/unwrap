@@ -1,5 +1,5 @@
 # Unwrap 拆封日（unwrap.amoroneself.com）
-# 只匹配这一个域名；其他域名和直接用 IP 访问的请求仍由 default 站点处理，sing-box 等不受影响。
+# 只匹配这一个域名；其他域名和直接用 IP 访问的请求仍由 default 站点处理，服务器上的其他服务不受影响。
 # 只接受 Cloudflare 回源的请求，这样后端信任的 CF-Connecting-IP 没法被直连源站的人伪造。
 # 证书、Cloudflare 地址表、转发设置在 /etc/nginx/unwrap/ 下。
 # 撤掉这个站点：rm /etc/nginx/sites-enabled/unwrap && systemctl reload nginx
