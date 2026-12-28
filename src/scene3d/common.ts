@@ -61,6 +61,21 @@ export function graded(
   return done
 }
 
+/**
+ * 给上好色的几何体按朝向压一压明暗：朝着 light 的一面照原样，背着它的一面暗到 dark 倍。
+ * 不受光照的材质没有明暗，圆的方的看着都是一片平的颜色，全靠它显出体积
+ */
+export function shaded(geometry: THREE.BufferGeometry, light: THREE.Vector3, dark = 0.35): THREE.BufferGeometry {
+  const { normal, color } = geometry.attributes
+  const toward = light.clone().normalize()
+  for (let i = 0; i < normal.count; i++) {
+    const facing = (normal.getX(i) * toward.x + normal.getY(i) * toward.y + normal.getZ(i) * toward.z) * 0.5 + 0.5
+    const k = dark + (1 - dark) * facing * facing
+    color.setXYZ(i, color.getX(i) * k, color.getY(i) * k, color.getZ(i) * k)
+  }
+  return geometry
+}
+
 /** 给一块几何体上色，朝上的面盖着雪 */
 export function snowTopped(geometry: THREE.BufferGeometry, color: THREE.ColorRepresentation, snow: THREE.ColorRepresentation = 0xc9d3e6): THREE.BufferGeometry {
   // 顶面和侧面的顶点不能共用，否则雪的颜色会顺着侧面渗下来

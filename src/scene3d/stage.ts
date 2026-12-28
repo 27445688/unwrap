@@ -139,7 +139,8 @@ export class Stage3D implements SceneInput {
   private composer: EffectComposer
   private renderPass: RenderPass
   private bloomPass: UnrealBloomPass
-  private camera = new THREE.PerspectiveCamera(40, 1, 0.1, 900)
+  // 近裁剪面不能太近：0.1 的话，三百个单位以外隔着不到 0.1 的两层东西就分不清前后，会闪成一条条虚线
+  private camera = new THREE.PerspectiveCamera(40, 1, 0.5, 900)
   private raycaster = new THREE.Raycaster()
   private observer: ResizeObserver
   /** 建好的世界，每种节日留一个；id 是照哪一年的节日建的 */

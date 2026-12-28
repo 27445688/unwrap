@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { TAU, TONE, glowSprite, graded, polar, stick, tinted } from '../../common'
+import { TAU, TONE, glowSprite, graded, polar, shaded, stick, tinted } from '../../common'
 import { QUAY } from './facade'
 import { SHORE, WHEEL_AT } from './layout'
 import type { Shared } from './shared'
@@ -40,24 +40,39 @@ export function buildWheel({ low, dot, uniforms, steady }: Shared) {
   const frame: THREE.BufferGeometry[] = [
     graded(new THREE.CylinderGeometry(1.6, 1.6, 5.4, 16).rotateX(Math.PI / 2), [0.2, 0.22, 0.32], [0.2, 0.22, 0.32], 0, 1),
   ]
-  const bright: [number, number, number] = [0.17, 0.21, 0.4]
-  const dim: [number, number, number] = [0.05, 0.055, 0.11]
+  const bright: [number, number, number] = [0.3, 0.36, 0.66]
+  const dim: [number, number, number] = [0.09, 0.1, 0.2]
+  /** 光从湖面偏左照过来 */
+  const light = new THREE.Vector3(0.62, 0.3, -0.72)
+  const web: THREE.Vector3[] = []
   for (const z of [-2.6, 2.6]) {
     for (const side of [-1, 1]) {
-      const leg = new THREE.CylinderGeometry(0.42, 0.62, 1, 6, 8, true)
+      const leg = new THREE.CylinderGeometry(0.42, 0.66, 1, 10, 10, true)
       const from = new THREE.Vector3(side * (R + 4) * Math.tan(0.3), foot, z * 1.7)
       const to = new THREE.Vector3(0, 0, z)
       leg.scale(1, from.distanceTo(to), 1).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), to.clone().sub(from).normalize()))
       leg.translate((from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2)
-      frame.push(graded(leg, bright, dim, foot, 0))
+      frame.push(shaded(graded(leg, bright, dim, foot, 0), light, 0.2))
+      // 腿脚的墩子，和一节一节的箍
+      frame.push(shaded(tinted(new THREE.CylinderGeometry(1.1, 1.5, 1.4, 10).translate(from.x, foot + 0.7, from.z), new THREE.Color(0.26, 0.27, 0.36)), light))
+      for (const u of [0.14, 0.32, 0.5, 0.68, 0.86]) {
+        const at = from.clone().lerp(to, u)
+        frame.push(tinted(new THREE.CylinderGeometry(0.86 - u * 0.24, 0.86 - u * 0.24, 0.34, 10).translate(at.x, at.y, at.z), new THREE.Color(0.42, 0.6, 1.1)))
+      }
       steady.push({ p: from.clone().setY(foot + 0.8).applyMatrix4(group.matrix), color: 0x9fb4ff, size: 4 })
     }
     // 两条腿之间的横撑
     for (const y of [-19, -10.5]) {
       const half = -y * Math.tan(0.3)
-      frame.push(graded(stick(new THREE.Vector3(-half, y, z * 1.3), new THREE.Vector3(half, y, z * 1.3), 0.26), bright, dim, foot, 0))
+      frame.push(shaded(graded(stick(new THREE.Vector3(-half, y, z * 1.3), new THREE.Vector3(half, y, z * 1.3), 0.26), bright, dim, foot, 0), light))
+    }
+    // 横撑之间的斜拉杆
+    const span = (y: number) => -y * Math.tan(0.3)
+    for (const [low, high] of [[foot + 1, -19], [-19, -10.5], [-10.5, -4]]) {
+      for (const side of [-1, 1]) web.push(new THREE.Vector3(side * span(low), low, z * 1.3), new THREE.Vector3(-side * span(high), high, z * 1.2))
     }
   }
+  group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(web), new THREE.LineBasicMaterial({ color: 0x5a6aa8 })))
   // 站台：一座亮着灯的小房子，前面一道雨棚
   frame.push(
     tinted(new THREE.BoxGeometry(17, 0.8, 8).translate(0, foot + 0.4, 0), new THREE.Color(0.1, 0.1, 0.14)),

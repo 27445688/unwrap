@@ -23,6 +23,40 @@ export function deckHeight(r: number): number {
   return 2.6 + 5.4 * Math.sin((Math.PI * (r - ISLAND)) / (SHORE - ISLAND))
 }
 
+/** 步行桥的桥墩隔多远一座，第一座在岛边上 */
+export const PIER = 14
+export const FIRST_PIER = ISLAND - 1
+
+/** 步行桥的桥洞在离湖心 r 处有多高：一孔一孔的拱，两头落在桥墩上 */
+export function archHeight(r: number): number {
+  const s = ((r - FIRST_PIER) % PIER) / PIER
+  const top = deckHeight(r)
+  return top - 0.75 - Math.min(2.6, top * 0.42) * (2 * s - 1) ** 2
+}
+
+/** 放烟花的驳船停在离湖心多远的地方 */
+export const BARGE_R = 92
+
+/**
+ * 游船的航道：离湖心多远、船有多大（1 是二十来长）。步行桥每隔 14 一座桥墩，桥洞的正中在 60、74、102、116 这些地方；
+ * 船要从桥洞里过去，桅杆不能碰到桥面，也不能和停在 92 的驳船、旁边航道上的船蹭着。前三条是大船。
+ * 会不会撞上由 tests/lanes.test.ts 来算
+ */
+export const LANES: [r: number, scale: number][] = [
+  [102, 0.9],
+  [60, 0.72],
+  [116, 0.82],
+  [74, 0.5],
+  [130, 0.5],
+  [144, 0.5],
+  [70.5, 0.5],
+  [126.5, 0.5],
+  [56.4, 0.5],
+  [77.5, 0.5],
+  [133.5, 0.5],
+  [140.5, 0.5],
+]
+
 /** 两个角度相差多少（0 到 π） */
 export function apart(a: number, b: number): number {
   const d = Math.abs(a - b) % (Math.PI * 2)
