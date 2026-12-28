@@ -85,7 +85,8 @@ export default function createNewYear(env: WorldEnv): World {
   const steady: GlowSpot[] = []
   const twinkle: GlowSpot[] = []
   const beacons: GlowSpot[] = []
-  const shared = { low: env.low, rng, dot, steady, twinkle, beacons, uniforms }
+  const year = String(env.year)
+  const shared = { low: env.low, year, rng, dot, steady, twinkle, beacons, uniforms }
 
   // ---------- 天 ----------
   scene.add(new THREE.HemisphereLight(0x33407a, 0x0a0c14, 0.75))
@@ -119,8 +120,8 @@ export default function createNewYear(env: WorldEnv): World {
 
   // ---------- 岛、城、湖 ----------
   const signs: GlowSpot[] = []
-  const tower = buildTower(steady, beacons)
-  const plaza = buildPlaza(env.low, rng, dot, steady, twinkle, signs)
+  const tower = buildTower(year, steady, beacons)
+  const plaza = buildPlaza(env.low, year, rng, dot, steady, twinkle, signs)
   const city = buildCity(shared)
   const lake = buildLake(shared)
   scene.add(tower.group, plaza, city.group, lake.group)
@@ -188,7 +189,7 @@ export default function createNewYear(env: WorldEnv): World {
   let fallsLeft = 0
   const sans = "'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif"
   const patterns = {
-    year: textDots('2027', 900, "'Arial Black', 'Helvetica Neue', Arial, sans-serif", 9),
+    year: textDots(year, 900, "'Arial Black', 'Helvetica Neue', Arial, sans-serif", 9),
     words: [...'新年快乐'].map((char) => textDots(char, 600, sans, 16)),
     heart: shapeDots('heart'),
     star: shapeDots('star'),
@@ -243,7 +244,7 @@ export default function createNewYear(env: WorldEnv): World {
         city.showOnScreen(digit ? String(digit) : null)
         if (digit) tower.tick()
       }
-      // “2027”灯牌：零点前暗着，零点一到亮起来，之后随着节拍明灭
+      // 写着年份的灯牌：零点前暗着，零点一到亮起来，之后随着节拍明灭
       signGain.value = (1 - 0.88 * hush) * (1 + lively * (0.7 + 0.5 * Math.sin(t * 6)))
       lake.lift = -0.5 * hush + 0.3 * lively
 
@@ -337,7 +338,7 @@ export default function createNewYear(env: WorldEnv): World {
             }
           },
         ],
-        // 拼出来的“2027”
+        // 拼出来的年份
         [1.4, () => launchPattern(camera, 0, 0.56, patterns.year, 0.2, 0xffc857)],
         // 悬索桥上的火瀑布淌十几秒
         [3, () => (fallsLeft = 13)],

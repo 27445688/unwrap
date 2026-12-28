@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { DatabaseSync } from 'node:sqlite'
-import { HOLIDAYS, phaseOf, type Holiday } from '../src/lib/holidays.ts'
+import { HOLIDAYS, phaseOf, seasonAt, type Holiday } from '../src/lib/holidays.ts'
 import {
   cleanName,
   formatRecoveryCode,
@@ -8,6 +8,7 @@ import {
   hashToken,
   isReserved,
   issueChallenge,
+  mixesLookalikes,
   nameKey,
   newRecoveryCode,
   newSessionToken,
@@ -16,11 +17,11 @@ import {
   verifyChallenge,
   verifyPassword,
 } from './auth.ts'
-import { DEFAULT_BLOCKLIST, checkVisible, cleanText, prepareBlocklist } from './content.ts'
+import { DEFAULT_BLOCKLIST, checkVisible, cleanText, hasBlockedWord, hasLink, prepareBlocklist } from './content.ts'
 import { isUniqueViolation, transaction } from './db.ts'
 import { HttpError, Router, readCookie, readJson, sendJson, sendStatic, setCookie, type Ctx } from './http.ts'
 import { RateLimiter } from './limits.ts'
-import { seal, subkey, unseal } from './secrets.ts'
+import { capsuleKeyOf, seal, subkey, unseal } from './secrets.ts'
 
 export interface AppOptions {
   db: DatabaseSync
@@ -29,6 +30,8 @@ export interface AppOptions {
   now?: () => number
   /** 这些账号名登录后有管理权限 */
   admins?: string[]
+  /** 能不能从网页注册上面这些账号名。线上不能：谁先注册谁就成了管理员，要在服务器上用 admin-account.ts 来建 */
+  adminSignup?: boolean
   /** 部署在 Cloudflare 这类反向代理后面时为 true：从请求头里取访客的真实 IP */
   trustProxy?: boolean
   /** 构建好的前端所在目录；不传就只提供接口 */
@@ -75,7 +78,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   const now = options.now ?? Date.now
   const admins = new Set((options.admins ?? []).map((name) => nameKey(cleanName(name) ?? '')))
   const blocked = prepareBlocklist(options.blocklist ?? DEFAULT_BLOCKLIST)
-  const capsuleKey = subkey(options.secret, 'capsule')
+  const capsuleKey = capsuleKeyOf(options.secret)
   const powKey = subkey(options.secret, 'pow')
   const powBits = options.powBits ?? 16
   const limiter = new RateLimiter()
@@ -172,7 +175,9 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     const name = cleanName(ctx.body.name)
     if (!name) throw new HttpError(400, '账号名要在 1 到 20 个字之间')
     const key = nameKey(name)
-    if (isReserved(key) && !admins.has(key)) throw new HttpError(400, '这个账号名不能用，换一个吧')
+    // 账号名别人都看得到，和留言一样要过内容检查
+    const allowed = admins.has(key) ? options.adminSignup : !isReserved(key) && !mixesLookalikes(name) && !hasLink(name) && !hasBlockedWord(name, blocked)
+    if (!allowed) throw new HttpError(400, '这个账号名不能用，换一个吧')
     const password = readPassword(ctx.body.password)
     const recovery = newRecoveryCode()
     const passwordHash = await hashPassword(password)
@@ -225,6 +230,24 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     startSession(ctx, user.id)
     return { user: publicUser(user) }
   })
+
+  // 重新生成钥匙卡：注册时没来得及存，或者弄丢了，只要还登录着就能换一张，旧的随即作废。
+  // 要再输一次密码：别人拿到一台没锁的手机，不能就此把账号换走
+  router.add('POST', '/api/recovery-code', async (ctx) => {
+    const user = need(ctx)
+    limit(`recovery:${user.id}`, 10, 10 * MINUTE, '尝试次数太多了，十分钟后再试')
+    const { password_hash } = findUser.get(user.name_key) as unknown as { password_hash: string }
+    const password = typeof ctx.body.password === 'string' ? ctx.body.password : ''
+    if (!(await verifyPassword(password, password_hash))) throw new HttpError(400, '密码不对')
+    const recovery = newRecoveryCode()
+    db.prepare('UPDATE users SET recovery_hash = ? WHERE id = ?').run(hashToken(recovery), user.id)
+    return { recoveryCode: formatRecoveryCode(recovery) }
+  })
+
+  /** 往一个节日里写之前调用：只有当前这一季的能写。过去了的各处另有说法，这里不管 */
+  const needOpenSeason = (holiday: Holiday) => {
+    if (phaseOf(holiday, now()) !== 'past' && !seasonAt(now()).includes(holiday)) throw new HttpError(400, `${holiday.year} 年的${holiday.name}还没开放`)
+  }
 
   // ---------- 留言墙 ----------
 
@@ -306,6 +329,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   router.add('POST', '/api/messages', (ctx) => {
     const user = need(ctx)
     const holiday = holidayOf(ctx.body.holiday)
+    needOpenSeason(holiday)
     if (phaseOf(holiday, now()) === 'past') throw new HttpError(400, `${holiday.name}已经过去，这面墙不能再贴了`)
     const text = cleanText(ctx.body.text)
     checkVisible(text, blocked)
@@ -332,18 +356,20 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     return { ok: true }
   })
 
-  // 点赞是个开关：没赞过就赞上，赞过就取消。一个账号对一条留言只算一次
+  // 点赞和取消。一个账号对一条留言只算一次。body.liked 说明要赞上还是取消，重复发送结果不变：
+  // 要是当成开关，忘了自己赞过的人再点一次，反而取消了。没带这一项的是发布之前就开着的旧页面，仍然当开关
   router.add('POST', '/api/messages/:id/like', (ctx) => {
     const user = need(ctx)
     const id = idOf(ctx.params.id)
     limit(`like:${user.id}`, 60, MINUTE)
-    needMessage(id, user.id)
+    const message = needMessage(id, user.id)
+    const liked = typeof ctx.body.liked === 'boolean' ? ctx.body.liked : !message.liked
     return transaction(db, () => {
-      const removed = db.prepare('DELETE FROM likes WHERE message_id = ? AND user_id = ?').run(id, user.id).changes
-      if (!removed) db.prepare('INSERT INTO likes (message_id, user_id, created_at) VALUES (?, ?, ?)').run(id, user.id, now())
+      if (liked) db.prepare('INSERT OR IGNORE INTO likes (message_id, user_id, created_at) VALUES (?, ?, ?)').run(id, user.id, now())
+      else db.prepare('DELETE FROM likes WHERE message_id = ? AND user_id = ?').run(id, user.id)
       db.prepare('UPDATE messages SET likes = (SELECT count(*) FROM likes WHERE message_id = ?) WHERE id = ?').run(id, id)
       const { likes } = db.prepare('SELECT likes FROM messages WHERE id = ?').get(id) as { likes: number }
-      return { liked: !removed, likes }
+      return { liked, likes }
     })
   })
 
@@ -392,13 +418,15 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     message_id: number | null
     capsule_id: number | null
     text: string
+    hidden: number
   }
   const ownComment = (ctx: Ctx): { user: User; comment: OwnComment } => {
     const user = need(ctx)
     const comment = db
-      .prepare('SELECT id, user_id, message_id, capsule_id, text FROM comments WHERE id = ?')
+      .prepare('SELECT id, user_id, message_id, capsule_id, text, hidden FROM comments WHERE id = ?')
       .get(idOf(ctx.params.id)) as OwnComment | undefined
     if (!comment || (comment.capsule_id !== null && comment.user_id !== user.id)) throw new HttpError(404, '这条评论不在了')
+    if (comment.hidden && !isAdmin(user)) throw new HttpError(404, '这条评论不在了')
     if (comment.user_id !== user.id && !isAdmin(user)) throw new HttpError(403, '这不是你的评论')
     return { user, comment }
   }
@@ -423,14 +451,28 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     return { ok: true }
   })
 
+  const report = (column: 'message_id' | 'comment_id', id: number, user: User) => {
+    limit(`report:${user.id}`, 10, HOUR)
+    const already = db.prepare(`SELECT 1 FROM reports WHERE ${column} = ? AND user_id = ? AND resolved = 0`).get(id, user.id)
+    if (!already) db.prepare(`INSERT INTO reports (${column}, user_id, created_at) VALUES (?, ?, ?)`).run(id, user.id, now())
+    return { ok: true }
+  }
+
   router.add('POST', '/api/messages/:id/report', (ctx) => {
     const user = need(ctx)
     const id = idOf(ctx.params.id)
     needMessage(id, user.id)
-    limit(`report:${user.id}`, 10, HOUR)
-    const already = db.prepare('SELECT 1 FROM reports WHERE message_id = ? AND user_id = ? AND resolved = 0').get(id, user.id)
-    if (!already) db.prepare('INSERT INTO reports (message_id, user_id, created_at) VALUES (?, ?, ?)').run(id, user.id, now())
-    return { ok: true }
+    return report('message_id', id, user)
+  })
+
+  // 只有留言墙上的评论能举报。胶囊是两个人之间的事，管理员不碰；不想看的，收件人可以移除或者拒收
+  router.add('POST', '/api/comments/:id/report', (ctx) => {
+    const user = need(ctx)
+    const id = idOf(ctx.params.id)
+    const comment = db.prepare('SELECT message_id FROM comments WHERE id = ? AND hidden = 0 AND message_id IS NOT NULL').get(id) as { message_id: number } | undefined
+    if (!comment) throw new HttpError(404, '这条评论不在了')
+    needMessage(comment.message_id, user.id)
+    return report('comment_id', id, user)
   })
 
   // ---------- 胶囊 ----------
@@ -451,6 +493,9 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     f.name AS from_name, t.name AS to_name,
     (SELECT count(*) FROM comments k WHERE k.capsule_id = c.id) AS comments`
   const capsuleJoin = 'capsules c JOIN users f ON f.id = c.from_id JOIN users t ON t.id = c.to_id'
+  // 和 :me 有关的胶囊：自己封的，和别人送来的。收件人移除了的、来自被拒收的人的，对收件人来说都当作没有，封的人那边照旧
+  const capsuleMine = `(c.from_id = :me OR (c.to_id = :me AND c.removed_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = :me AND b.blocked_id = c.from_id)))`
 
   // 列表里永远不带正文：到没到时间，都要单独来取
   const toCapsule = (row: CapsuleRow) => ({
@@ -467,8 +512,8 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   const needOpenCapsule = (ctx: Ctx): { user: User; capsule: CapsuleRow } => {
     const user = need(ctx)
     const capsule = db
-      .prepare(`SELECT ${capsuleColumns} FROM ${capsuleJoin} WHERE c.id = ? AND (c.from_id = ? OR c.to_id = ?)`)
-      .get(idOf(ctx.params.id), user.id, user.id) as CapsuleRow | undefined
+      .prepare(`SELECT ${capsuleColumns} FROM ${capsuleJoin} WHERE c.id = :id AND ${capsuleMine}`)
+      .get({ id: idOf(ctx.params.id), me: user.id }) as CapsuleRow | undefined
     if (!capsule) throw new HttpError(404, '没有找到这个胶囊')
     // 以服务器的时间为准
     if (now() < capsule.unlock_at) throw new HttpError(403, '还没到开封时间')
@@ -478,14 +523,15 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   router.add('GET', '/api/capsules', (ctx) => {
     const user = need(ctx)
     const rows = db
-      .prepare(`SELECT ${capsuleColumns} FROM ${capsuleJoin} WHERE c.from_id = ? OR c.to_id = ? ORDER BY c.unlock_at, c.id`)
-      .all(user.id, user.id) as unknown as CapsuleRow[]
+      .prepare(`SELECT ${capsuleColumns} FROM ${capsuleJoin} WHERE ${capsuleMine} ORDER BY c.unlock_at, c.id`)
+      .all({ me: user.id }) as unknown as CapsuleRow[]
     return rows.map(toCapsule)
   })
 
   router.add('POST', '/api/capsules', (ctx) => {
     const user = need(ctx)
     const holiday = holidayOf(ctx.body.holiday)
+    needOpenSeason(holiday)
     if (phaseOf(holiday, now()) !== 'upcoming') throw new HttpError(400, `${holiday.name}已经到了，封不进去了`)
     const text = cleanText(ctx.body.text)
     let to: User = user
@@ -493,6 +539,7 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
       const name = cleanName(ctx.body.to)
       const friend = name ? (findUser.get(nameKey(name)) as User | undefined) : undefined
       if (!friend || friend.banned) throw new HttpError(404, '没有这个账号，请核对好友的账号名')
+      if (db.prepare('SELECT 1 FROM blocks WHERE user_id = ? AND blocked_id = ?').get(friend.id, user.id)) throw new HttpError(403, '对方不接收你送的胶囊')
       to = friend
     }
     if (to.id !== user.id) {
@@ -543,23 +590,60 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
   router.add('POST', '/api/capsules/:id/delete', (ctx) => {
     const user = need(ctx)
     const id = idOf(ctx.params.id)
-    const capsule = db.prepare('SELECT from_id FROM capsules WHERE id = ? AND (from_id = ? OR to_id = ?)').get(id, user.id, user.id) as
-      | { from_id: number }
-      | undefined
+    const capsule = db.prepare(`SELECT c.from_id FROM capsules c WHERE c.id = :id AND ${capsuleMine}`).get({ id, me: user.id }) as { from_id: number } | undefined
     if (!capsule) throw new HttpError(404, '没有找到这个胶囊')
     if (capsule.from_id !== user.id) throw new HttpError(403, '只有封这个胶囊的人可以删')
     db.prepare('DELETE FROM capsules WHERE id = ?').run(id)
     return { ok: true }
   })
 
+  // 收件人把收到的胶囊从自己这边移除。封的人那边还在，也不会知道
+  router.add('POST', '/api/capsules/:id/remove', (ctx) => {
+    const user = need(ctx)
+    const changed = db
+      .prepare('UPDATE capsules SET removed_at = ? WHERE id = ? AND to_id = ? AND from_id <> ? AND removed_at IS NULL')
+      .run(now(), idOf(ctx.params.id), user.id, user.id).changes
+    if (!changed) throw new HttpError(404, '没有找到这个胶囊')
+    return { ok: true }
+  })
+
+  // 拒收：某个人以后送不过来，已经送来的也不再显示。取消拒收，没移除过的又会显示出来
+  router.add('GET', '/api/blocks', (ctx) => {
+    const user = need(ctx)
+    const rows = db
+      .prepare('SELECT u.name FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ? ORDER BY b.created_at DESC')
+      .all(user.id) as unknown as { name: string }[]
+    return rows.map((row) => row.name)
+  })
+
+  router.add('POST', '/api/blocks', (ctx) => {
+    const user = need(ctx)
+    const name = cleanName(ctx.body.name)
+    const other = name ? (findUser.get(nameKey(name)) as User | undefined) : undefined
+    if (!other) throw new HttpError(404, '没有这个账号')
+    if (other.id === user.id) throw new HttpError(400, '不能拒收自己')
+    limit(`block:${user.id}`, 60, HOUR)
+    if (ctx.body.blocked === false) db.prepare('DELETE FROM blocks WHERE user_id = ? AND blocked_id = ?').run(user.id, other.id)
+    else db.prepare('INSERT OR IGNORE INTO blocks (user_id, blocked_id, created_at) VALUES (?, ?, ?)').run(user.id, other.id, now())
+    return { ok: true }
+  })
+
   // ---------- 管理 ----------
 
-  // 三个节日的留言墙各管各的：这两个列表都只看 holiday 那一面墙
-  interface ModerationRow extends MessageRow {
+  // 每个节日的留言墙各管各的：这两个列表都只看 :holiday 那一面墙，留言和留言下面的评论放在一起
+  interface ModerationRow {
+    kind: 'message' | 'comment'
+    id: number
+    holiday: string
+    author: string
+    text: string
+    created_at: number
     banned: number
     reports: number
+    under: string | null
   }
   const toModeration = (row: ModerationRow, hidden: boolean) => ({
+    kind: row.kind,
     id: String(row.id),
     holiday: row.holiday,
     author: row.author,
@@ -568,32 +652,42 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     hidden,
     authorBanned: row.banned === 1,
     reports: row.reports,
+    // 评论贴在哪条留言下面，截开头一段，好让管理员对得上
+    under: row.under,
   })
+  const flaggedMessage = "'message' AS kind, m.id, m.holiday, u.name AS author, m.text, m.created_at AS created_at, u.banned, NULL AS under"
+  const flaggedComment = "'comment' AS kind, c.id, m.holiday, u.name AS author, c.text, c.created_at AS created_at, u.banned, substr(m.text, 1, 40) AS under"
+  const commentOnWall = 'comments c JOIN messages m ON m.id = c.message_id JOIN users u ON u.id = c.user_id'
 
-  // 被举报、还没处理的留言。举报之后留言照常显示，等管理员来看
+  // 被举报、还没处理的。举报之后照常显示，等管理员来看
   router.add('GET', '/api/admin/reports', (ctx) => {
     needAdmin(ctx)
     const rows = db
       .prepare(
-        `SELECT m.id, m.holiday, u.name AS author, m.text, m.created_at, u.banned,
-           count(r.id) AS reports, max(r.created_at) AS reported_at
+        `SELECT ${flaggedMessage}, count(r.id) AS reports, max(r.created_at) AS reported_at
          FROM reports r JOIN messages m ON m.id = r.message_id JOIN users u ON u.id = m.user_id
-         WHERE r.resolved = 0 AND m.hidden = 0 AND m.holiday = ? GROUP BY m.id ORDER BY reported_at DESC LIMIT 100`,
+         WHERE r.resolved = 0 AND m.hidden = 0 AND m.holiday = :holiday GROUP BY m.id
+         UNION ALL
+         SELECT ${flaggedComment}, count(r.id) AS reports, max(r.created_at) AS reported_at
+         FROM ${commentOnWall} JOIN reports r ON r.comment_id = c.id
+         WHERE r.resolved = 0 AND c.hidden = 0 AND m.hidden = 0 AND m.holiday = :holiday GROUP BY c.id
+         ORDER BY reported_at DESC LIMIT 100`,
       )
-      .all(holidayOf(ctx.url.searchParams.get('holiday')).id) as unknown as ModerationRow[]
+      .all({ holiday: holidayOf(ctx.url.searchParams.get('holiday')).id }) as unknown as ModerationRow[]
     return rows.map((row) => toModeration(row, false))
   })
 
-  // 已经隐藏的留言：隐藏错了可以从这里恢复
+  // 已经隐藏的：隐藏错了可以从这里恢复
   router.add('GET', '/api/admin/hidden', (ctx) => {
     needAdmin(ctx)
     const rows = db
       .prepare(
-        `SELECT m.id, m.holiday, u.name AS author, m.text, m.created_at, u.banned, 0 AS reports
-         FROM messages m JOIN users u ON u.id = m.user_id
-         WHERE m.hidden = 1 AND m.holiday = ? ORDER BY m.id DESC LIMIT 100`,
+        `SELECT ${flaggedMessage}, 0 AS reports FROM messages m JOIN users u ON u.id = m.user_id WHERE m.hidden = 1 AND m.holiday = :holiday
+         UNION ALL
+         SELECT ${flaggedComment}, 0 AS reports FROM ${commentOnWall} WHERE c.hidden = 1 AND m.holiday = :holiday
+         ORDER BY created_at DESC LIMIT 100`,
       )
-      .all(holidayOf(ctx.url.searchParams.get('holiday')).id) as unknown as ModerationRow[]
+      .all({ holiday: holidayOf(ctx.url.searchParams.get('holiday')).id }) as unknown as ModerationRow[]
     return rows.map((row) => toModeration(row, true))
   })
 
@@ -607,22 +701,28 @@ export function createApp(options: AppOptions): (req: IncomingMessage, res: Serv
     return { ok: true }
   })
 
-  // 隐藏或恢复一条留言，并把针对它的举报标为已处理
-  router.add('POST', '/api/admin/messages/:id/hide', (ctx) => {
-    needAdmin(ctx)
-    const id = idOf(ctx.params.id)
-    const changed = db.prepare('UPDATE messages SET hidden = ? WHERE id = ?').run(ctx.body.hidden === false ? 0 : 1, id).changes
-    if (!changed) throw new HttpError(404, '这条留言不在了')
-    db.prepare('UPDATE reports SET resolved = 1 WHERE message_id = ?').run(id)
-    return { ok: true }
-  })
+  // 留言和留言下面的评论，处理起来一样。胶囊里的评论（message_id 是空的）管理员动不了
+  for (const { table, reported, onWall, gone } of [
+    { table: 'messages', reported: 'message_id', onWall: '', gone: '这条留言不在了' },
+    { table: 'comments', reported: 'comment_id', onWall: 'AND message_id IS NOT NULL', gone: '这条评论不在了' },
+  ]) {
+    // 隐藏或恢复，并把针对它的举报标为已处理
+    router.add('POST', `/api/admin/${table}/:id/hide`, (ctx) => {
+      needAdmin(ctx)
+      const id = idOf(ctx.params.id)
+      const changed = db.prepare(`UPDATE ${table} SET hidden = ? WHERE id = ? ${onWall}`).run(ctx.body.hidden === false ? 0 : 1, id).changes
+      if (!changed) throw new HttpError(404, gone)
+      db.prepare(`UPDATE reports SET resolved = 1 WHERE ${reported} = ?`).run(id)
+      return { ok: true }
+    })
 
-  // 举报不成立：留言保留，举报标为已处理
-  router.add('POST', '/api/admin/messages/:id/dismiss', (ctx) => {
-    needAdmin(ctx)
-    db.prepare('UPDATE reports SET resolved = 1 WHERE message_id = ?').run(idOf(ctx.params.id))
-    return { ok: true }
-  })
+    // 举报不成立：内容保留，举报标为已处理
+    router.add('POST', `/api/admin/${table}/:id/dismiss`, (ctx) => {
+      needAdmin(ctx)
+      db.prepare(`UPDATE reports SET resolved = 1 WHERE ${reported} = ?`).run(idOf(ctx.params.id))
+      return { ok: true }
+    })
+  }
 
   // 停用或恢复一个账号。停用后登录状态作废，他发的留言和评论都不再显示
   router.add('POST', '/api/admin/users/ban', (ctx) => {

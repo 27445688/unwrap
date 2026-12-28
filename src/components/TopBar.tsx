@@ -1,13 +1,32 @@
-import { Gift, LogOut, UserRound, Volume2, VolumeX } from 'lucide-react'
+import { Ban, Gift, IdCard, LogOut, UserRound, Volume2, VolumeX } from 'lucide-react'
+import { useState } from 'react'
 import { logout } from '../data/api'
+import { messageOf } from '../lib/errors'
 import { useMenu } from '../lib/menu'
 import { requireLogin, setUser, useSession } from '../lib/session'
 import { setSoundOn, useSoundOn } from '../lib/sound'
+import { toast } from '../lib/toast'
+import { BlocksDialog } from './BlocksDialog'
+import { RenewKeyCardDialog } from './KeyCardDialog'
 
-export function TopBar({ capsuleCount }: { capsuleCount: number }) {
-  const { user } = useSession()
+export function TopBar({ capsuleCount, onBlocksChanged }: { capsuleCount: number; onBlocksChanged: () => void }) {
+  const { user, keyCard } = useSession()
   const menu = useMenu()
   const soundOn = useSoundOn()
+  const [dialog, setDialog] = useState<'keycard' | 'blocks' | null>(null)
+  const items = [
+    { label: '钥匙卡', Icon: IdCard, onSelect: () => setDialog('keycard') },
+    { label: '拒收名单', Icon: Ban, onSelect: () => setDialog('blocks') },
+    {
+      label: '退出登录',
+      Icon: LogOut,
+      onSelect: () => {
+        logout()
+          .then(() => setUser(null))
+          .catch((error: unknown) => toast(messageOf(error)))
+      },
+    },
+  ]
 
   return (
     <header className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 px-4 pt-[max(env(safe-area-inset-top),12px)] sm:px-6">
@@ -52,18 +71,23 @@ export function TopBar({ capsuleCount }: { capsuleCount: number }) {
             {menu.open && (
               <div role="menu" className="card absolute right-0 mt-2 w-36 p-1.5">
                 <p className="px-3 pt-1.5 pb-1 text-xs break-all text-ink-faint">{user.name}</p>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-sm hover:bg-raised"
-                  onClick={() => {
-                    menu.setOpen(false)
-                    void logout().then(() => setUser(null))
-                  }}
-                >
-                  <LogOut size={16} aria-hidden="true" />
-                  退出登录
-                </button>
+                {items.map(({ label, Icon, onSelect }) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-sm hover:bg-raised"
+                    onClick={() => {
+                      menu.setOpen(false)
+                      // 弹层关掉以后，焦点回到这个按钮上
+                      menu.trigger.current?.focus()
+                      onSelect()
+                    }}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -74,6 +98,9 @@ export function TopBar({ capsuleCount }: { capsuleCount: number }) {
           </button>
         )}
       </div>
+      {/* 新的钥匙卡一亮出来，输密码的这一层就让开 */}
+      {user && dialog === 'keycard' && !keyCard && <RenewKeyCardDialog name={user.name} onClose={() => setDialog(null)} />}
+      {user && dialog === 'blocks' && <BlocksDialog onClose={() => setDialog(null)} onChanged={onBlocksChanged} />}
     </header>
   )
 }

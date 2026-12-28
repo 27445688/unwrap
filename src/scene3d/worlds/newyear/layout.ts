@@ -15,7 +15,7 @@ export const RIVER = { at: FAR + 0.56, half: 0.19 }
 export const WHEEL_AT = FAR + 0.9
 /** 从岛上通到岸边的两座步行桥 */
 export const BRIDGES = [FAR + 0.84, FAR - 1]
-/** “2027” 灯牌立在岛上的四个方向 */
+/** 写着年份的灯牌立在岛上的四个方向 */
 export const SIGNS = [0, Math.PI / 2, Math.PI, Math.PI * 1.5]
 
 /** 步行桥的桥面在离湖心 r 处有多高：中间拱起来，游船从下面过 */

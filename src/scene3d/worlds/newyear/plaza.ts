@@ -7,11 +7,11 @@ import { GROUND, ISLAND, SIGNS, apart } from './layout'
 import { EAVE_Y } from './tower'
 
 /**
- * 钟楼脚下的广场：石砌的圆岛、栏杆、路灯、缠着灯串的树、四面的“2027”灯牌、
+ * 钟楼脚下的广场：石砌的圆岛、栏杆、路灯、缠着灯串的树、四面写着年份的灯牌、
  * 从钟楼拉下来的彩灯、看烟花的人群，和四盏把钟楼照亮的射灯。
- * steady 里的灯常亮，twinkle 里的灯各自明灭，signs 是灯牌上拼出“2027”的灯泡（零点前暗着，零点一到亮起来）。
+ * steady 里的灯常亮，twinkle 里的灯各自明灭，signs 是灯牌上拼出年份的灯泡（零点前暗着，零点一到亮起来）。
  */
-export function buildPlaza(low: boolean, rng: () => number, dot: THREE.Texture, steady: GlowSpot[], twinkle: GlowSpot[], signs: GlowSpot[]): THREE.Group {
+export function buildPlaza(low: boolean, year: string, rng: () => number, dot: THREE.Texture, steady: GlowSpot[], twinkle: GlowSpot[], signs: GlowSpot[]): THREE.Group {
   const group = new THREE.Group()
   const Y = GROUND
   const stone = new THREE.MeshStandardMaterial({ color: 0x4a4852, roughness: 0.9 })
@@ -74,8 +74,8 @@ export function buildPlaza(low: boolean, rng: () => number, dot: THREE.Texture, 
   treeAngles.forEach((angle, k) => grow(polar(angle, ISLAND - 5.4, Y), up, 2.4, 3, k % 3 === 1 ? 0xcfe4ff : 0xffd9a0))
   group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(twigs), new THREE.LineBasicMaterial({ color: 0x2a2018 })))
 
-  // ---------- “2027”灯牌：一颗颗灯泡排成的字，背后一块深色的板 ----------
-  const { dots, cols } = dotMatrix('2027', 900, "'Arial Black', 'Helvetica Neue', Arial, sans-serif", 11)
+  // ---------- 年份灯牌：一颗颗灯泡排成的字，背后一块深色的板 ----------
+  const { dots, cols } = dotMatrix(year, 900, "'Arial Black', 'Helvetica Neue', Arial, sans-serif", 11)
   const pitch = 0.5
   const wide = cols * pitch + 1.4
   const boards: THREE.BufferGeometry[] = []

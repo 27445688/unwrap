@@ -1,8 +1,8 @@
-import { ChevronDown, Gift, PenLine, Sparkles, Volume2 } from 'lucide-react'
+import { ChevronDown, Gift, PenLine, RotateCcw, Sparkles, Volume2 } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState, type Ref } from 'react'
 import type { Capsule } from '../data/types'
 import { useNow } from '../lib/clock'
-import { HOLIDAYS, phaseOf, type Holiday, type HolidayId } from '../lib/holidays'
+import { currentHoliday, phaseOf, seasonAt, type Holiday, type HolidayId, type Theme } from '../lib/holidays'
 import { useOpened } from '../lib/opened'
 import { setSoundOn, useSoundOn } from '../lib/sound'
 import { openableCount } from '../lib/zero'
@@ -10,7 +10,7 @@ import { sceneInput } from '../scene/input'
 import { Countdown } from './Countdown'
 import { HolidaySwitcher } from './HolidaySwitcher'
 
-const HINTS: Record<HolidayId, string> = {
+const HINTS: Record<Theme, string> = {
   christmas: '拖动绕树一圈，点点圣诞老人、小火车、邮筒和礼物',
   newyear: '拖动绕钟楼一圈，点夜空放烟花，点钟楼和摩天轮',
   spring: '拖动绕塔一圈，点夜空、水面、鞭炮和龙灯试试',
@@ -41,7 +41,8 @@ export function Hero({
   const phase = phaseOf(holiday, nowMs)
   const openable = openableCount(capsules, holiday.id, nowMs, useOpened())
   // 胶囊只能封到还没到的节日。最后一个节日也到了以后，就只能往墙上贴了
-  const canSeal = HOLIDAYS.some((h) => phaseOf(h, nowMs) === 'upcoming')
+  const season = seasonAt(nowMs)
+  const canSeal = season.some((h) => phaseOf(h, nowMs) === 'upcoming')
   const [tapped, setTapped] = useState(false)
   const soundOn = useSoundOn()
   // 声音是关着的：快到零点和节日当天，提醒一句可以打开
@@ -121,7 +122,7 @@ export function Hero({
       }}
     >
       <div ref={content} className="hero-content relative flex w-full max-w-2xl flex-col items-center">
-        <HolidaySwitcher value={holiday.id} nowMs={nowMs} onChange={onSelect} />
+        <HolidaySwitcher value={holiday} nowMs={nowMs} onChange={onSelect} />
 
         {phase === 'upcoming' && (
           <>
@@ -159,7 +160,18 @@ export function Hero({
         {phase === 'past' && (
           <>
             <h1 className="font-display mt-[clamp(28px,6svh,48px)] text-4xl text-ink sm:text-5xl">{holiday.name}已经过去</h1>
-            <p className="mt-4 text-ink-muted">这面墙留作纪念，大家写下的话都还在</p>
+            {season.includes(holiday) ? (
+              <p className="mt-4 text-ink-muted">这面墙留作纪念，大家写下的话都还在</p>
+            ) : (
+              // 翻回了往年的节日：上面三个都是往年的，要给一条回来的路
+              <>
+                <p className="mt-4 text-ink-muted">{holiday.dateLabel} · 这面墙留作纪念</p>
+                <button type="button" className="btn-ghost mt-4" onClick={() => onSelect(currentHoliday(nowMs).id)}>
+                  <RotateCcw size={16} aria-hidden="true" />
+                  回到现在
+                </button>
+              </>
+            )}
           </>
         )}
 
@@ -199,7 +211,7 @@ export function Hero({
         className={`hero-note pointer-events-none absolute inset-x-0 top-[calc(100svh-40px)] text-xs text-ink-muted transition-opacity duration-500 ${tapped ? 'opacity-0' : ''}`}
         aria-hidden="true"
       >
-        {HINTS[holiday.id]}
+        {HINTS[holiday.theme]}
       </p>
     </section>
   )

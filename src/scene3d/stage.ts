@@ -4,9 +4,10 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { now } from '../lib/clock'
-import type { HolidayId } from '../lib/holidays'
+import type { Holiday, HolidayId, Theme } from '../lib/holidays'
 import type { SceneInput } from '../scene/input'
 import { WORLD_LOADERS } from './loaders'
+import { Pace, QUALITY } from './pace'
 
 /** 镜头怎么摆。位置和注视点都是相对 pivot 的偏移，拖动时绕 pivot 的竖轴转，可以转满一圈 */
 export interface Framing {
@@ -104,6 +105,8 @@ export interface WorldEnv {
   renderer: THREE.WebGLRenderer
   /** 手机等性能有限的设备：减少粒子和细节 */
   low: boolean
+  /** 节日在哪一年。元旦的灯牌、大屏幕、烟花上都写着它 */
+  year: number
 }
 
 const FADE_MS = 420
@@ -124,7 +127,10 @@ export class Stage3D implements SceneInput {
   private camera = new THREE.PerspectiveCamera(40, 1, 0.1, 900)
   private raycaster = new THREE.Raycaster()
   private observer: ResizeObserver
-  private worlds = new Map<HolidayId, World>()
+  /** 建好的世界，每种节日留一个；id 是照哪一年的节日建的 */
+  private worlds = new Map<Theme, { id: HolidayId; world: World }>()
+  /** 换了年份、已经被新的顶替的世界：可能还在屏幕上，等换下来了再释放 */
+  private retired = new Set<World>()
   private world: World | null = null
   private framing: Framing | null = null
   private wanted: HolidayId | null = null
@@ -161,13 +167,8 @@ export class Stage3D implements SceneInput {
   private parallax = new THREE.Vector2()
   private pointerX: number | null = null
   private wind = 0
-  // 帧率监控：太卡就先降画质，再不行通知外面换回 2D
-  private useBloom = true
-  private resolution = 1
-  private sampled = 0
-  private elapsed = 0
-  private degraded = false
-  private settled = false
+  // 帧率监控：太卡就一档一档降画质，再不行通知外面换回 2D。一直盯着，零点的终场比平时吃力得多
+  private pace = new Pace()
   private destroyed = false
 
   constructor(canvas: HTMLCanvasElement, options: { animated: boolean; onSlow: () => void }) {
@@ -203,31 +204,40 @@ export class Stage3D implements SceneInput {
   }
 
   /** 切到某个节日的世界：没建过就先建，然后暗转过去。传 null 表示暂时让位给平面场景 */
-  async show(id: HolidayId | null) {
+  async show(holiday: Holiday | null) {
+    const id = holiday?.id ?? null
     this.wanted = id
-    const load = id && WORLD_LOADERS[id]
-    if (!id || !load) {
+    const load = holiday && WORLD_LOADERS[holiday.theme]
+    if (!holiday || !load) {
       // 淡出后停止渲染，世界留着，回来时不用重建
       this.canvas.style.opacity = '0'
       await new Promise((resolve) => window.setTimeout(resolve, FADE_MS))
       if (this.wanted === id) this.world = null
       return
     }
-    let world = this.worlds.get(id)
+    const { theme, year } = holiday
+    // 场景里有些地方写着年份，所以要的是同一年的
+    const ready = () => {
+      const built = this.worlds.get(theme)
+      return built?.id === id ? built.world : undefined
+    }
+    let world = ready()
     if (!world) {
       const module = await load()
       // 等待期间可能已经销毁，或者别处已经建好了
       if (this.destroyed) return
-      world = this.worlds.get(id)
+      world = ready()
       if (!world) {
-        world = module.default({ renderer: this.renderer, low: this.low })
+        world = module.default({ renderer: this.renderer, low: this.low, year })
         // 把这个世界里所有材质的着色器先编译好，包括此刻藏着的东西（空投的礼物、零点才出场的金龙）：
         // 不然它们第一次露面的那一帧会卡一下。要在合成器的渲染目标上编译，编出来的才是实际用的那一版
         this.renderer.setRenderTarget(this.composer.readBuffer)
         this.renderer.compile(world.scene, this.camera)
         this.renderer.setRenderTarget(null)
+        const replaced = this.worlds.get(theme)
+        if (replaced) this.retired.add(replaced.world)
+        this.worlds.set(theme, { id: holiday.id, world })
       }
-      this.worlds.set(id, world)
     }
     if (this.wanted !== id || this.world === world) return
     if (this.world) {
@@ -236,6 +246,8 @@ export class Stage3D implements SceneInput {
       if (this.wanted !== id) return
     }
     this.world = world
+    this.retired.forEach((old) => old.dispose())
+    this.retired.clear()
     this.renderPass.scene = world.scene
     this.bloomPass.strength = world.bloom.strength
     this.bloomPass.radius = world.bloom.radius
@@ -248,6 +260,7 @@ export class Stage3D implements SceneInput {
     this.finaleLeft = 0
     this.shown = null
     this.shownAt = this.t
+    this.pace.reset()
     this.stale = true
     this.last = 0
     this.schedule()
@@ -319,8 +332,10 @@ export class Stage3D implements SceneInput {
     window.removeEventListener('pointermove', this.onPointerMove)
     document.removeEventListener('visibilitychange', this.onVisibility)
     this.canvas.removeEventListener('webglcontextlost', this.onSlow)
-    this.worlds.forEach((world) => world.dispose())
+    this.worlds.forEach(({ world }) => world.dispose())
     this.worlds.clear()
+    this.retired.forEach((world) => world.dispose())
+    this.retired.clear()
     this.world = null
     this.composer.dispose()
     this.renderer.dispose()
@@ -403,34 +418,14 @@ export class Stage3D implements SceneInput {
       this.finaleLeft = FINALE_SECONDS
       this.idle = Math.max(this.idle, 1.5)
     }
-    if (this.useBloom) this.composer.render()
+    if (QUALITY[this.pace.level].bloom) this.composer.render()
     else this.renderer.render(world.scene, this.camera)
 
-    if (!this.quiet && !this.settled && this.animated) this.watchFrameRate(raw)
-  }
-
-  private watchFrameRate(raw: number) {
-    // 头两秒在编译着色器、上传贴图，不算数
-    if (this.t < 2 || raw <= 0) return
-    this.sampled++
-    this.elapsed += raw
-    if (this.sampled < 150) return
-    const average = this.elapsed / this.sampled
-    this.sampled = 0
-    this.elapsed = 0
-    if (average < 0.034) {
-      this.settled = true
-    } else if (!this.degraded) {
-      this.degraded = true
-      this.useBloom = false
-      this.resolution = 0.7
-      this.stale = true
-    } else if (average > 0.055) {
-      this.settled = true
-      this.onSlow()
-    } else {
-      this.settled = true
-    }
+    // 刚换上场景的头两秒在编译着色器、上传贴图，不算数
+    if (this.quiet || !this.animated || raw <= 0 || this.t - this.shownAt < 2) return
+    const verdict = this.pace.frame(raw, this.finaleLeft > 0 || (left > 0 && left <= 10))
+    if (verdict === 'lower') this.stale = true
+    else if (verdict === 'give-up') this.onSlow()
   }
 
   private fit() {
@@ -440,7 +435,7 @@ export class Stage3D implements SceneInput {
     if (!world || !w || !h) return
     this.height = h
     const budget = this.low ? 2_300_000 : 4_200_000
-    const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(budget / (w * h))) * this.resolution
+    const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(budget / (w * h))) * QUALITY[this.pace.level].resolution
     this.renderer.setPixelRatio(ratio)
     this.renderer.setSize(w, h, false)
     this.composer.setPixelRatio(ratio)

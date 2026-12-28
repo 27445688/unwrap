@@ -23,17 +23,28 @@ const LINK =
 /** 比对敏感词前先抹平写法：全角转半角、转小写、去掉空白和标点 */
 const flatten = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '')
 
+// 正好包着屏蔽词、意思却完全正常的说法。比对之前先挖掉，免得把“坚持刷单词”当成刷单
+const HARMLESS = /刷单词|博彩众长/g
+
+export const hasLink = (text: string) => LINK.test(text.normalize('NFKC'))
+
+export function hasBlockedWord(text: string, blocked: readonly string[]): boolean {
+  // 挖掉的地方留一个空格：前后的字不会凑成新的词
+  const flat = flatten(text).replace(HARMLESS, ' ')
+  return blocked.some((word) => flat.includes(word))
+}
+
 /** 别人看得到的内容要过这一关：不许带链接，不许有屏蔽词 */
 export function checkVisible(text: string, blocked: readonly string[]) {
-  if (LINK.test(text.normalize('NFKC'))) throw new HttpError(400, '内容里不能带链接')
-  const flat = flatten(text)
-  if (blocked.some((word) => flat.includes(word))) throw new HttpError(400, '内容里有不合适的词，改一改再发吧')
+  if (hasLink(text)) throw new HttpError(400, '内容里不能带链接')
+  if (hasBlockedWord(text, blocked)) throw new HttpError(400, '内容里有不合适的词，改一改再发吧')
 }
 
 /** 把屏蔽词表整理成可以直接比对的形式 */
 export const prepareBlocklist = (words: readonly string[]) => [...new Set(words.map(flatten).filter(Boolean))]
 
-// 内置的一小份屏蔽词：常见的广告引流和辱骂。站长可以在数据目录的 blocklist.txt 里一行一个地追加
+// 内置的一小份屏蔽词：常见的广告引流和辱骂。站长可以在数据目录的 blocklist.txt 里一行一个地追加。
+// 只收广告里才会出现的说法：单是“赌博”两个字不收，不然“今年戒掉赌博”这样的心愿也发不出去
 export const DEFAULT_BLOCKLIST = [
   '加微信',
   '加薇信',
@@ -50,7 +61,11 @@ export const DEFAULT_BLOCKLIST = [
   '网贷秒批',
   '无抵押贷款',
   '博彩',
-  '赌博',
+  '网上赌博',
+  '在线赌博',
+  '赌博平台',
+  '赌博网站',
+  '赌博群',
   '六合彩',
   '时时彩',
   '裸聊',

@@ -157,10 +157,10 @@ function dialTexture(): THREE.CanvasTexture {
 }
 
 /** 绕着钟楼底座滚动的灯珠字幕。先用小字号画出来，再把每个像素放大成一颗灯珠 */
-function tickerTexture(): { map: THREE.CanvasTexture; cols: number; rows: number } {
+function tickerTexture(year: string): { map: THREE.CanvasTexture; cols: number; rows: number } {
   const rows = 20
   const bead = 5
-  const text = '2027 新年快乐 ✦ HAPPY NEW YEAR ✦ 万事如意 ✦ 岁岁平安 ✦ '
+  const text = `${year} 新年快乐 ✦ HAPPY NEW YEAR ✦ 万事如意 ✦ 岁岁平安 ✦ `
   const font = "700 17px 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Helvetica Neue', Arial, sans-serif"
   const measure = blank(1, 1).g
   measure.font = font
@@ -207,7 +207,7 @@ export const EAVE_Y = GROUND + BELFRY - 0.6
  * 钟楼：台基、开着拱门的底座、带窗的塔身、四面钟、钟室、尖顶。
  * 指针走的是北京时间。原点在湖心，正面朝 +z。
  */
-export function buildTower(spots: GlowSpot[], beacons: GlowSpot[]) {
+export function buildTower(year: string, spots: GlowSpot[], beacons: GlowSpot[]) {
   const group = new THREE.Group()
   const rng = seeded(404)
   const Y = GROUND
@@ -322,7 +322,7 @@ export function buildTower(spots: GlowSpot[], beacons: GlowSpot[]) {
   group.add(...hands)
 
   // 底座上方一圈滚动的灯珠字幕
-  const ticker = tickerTexture()
+  const ticker = tickerTexture(year)
   const band = 1.4
   ticker.map.repeat.x = Math.max(1, Math.round((14.5 * 4 * ticker.rows) / (ticker.cols * band)))
   const marquee = new THREE.Mesh(

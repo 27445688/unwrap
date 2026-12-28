@@ -84,7 +84,7 @@ export default function TimeDial() {
           <p className="text-ink-faint">服务器现在是 {beijing.format(openedAt)}（北京时间）</p>
           {HOLIDAYS.map((holiday) => (
             <button key={holiday.id} type="button" className="btn-ghost min-h-9! justify-start!" onClick={() => void jump(holiday.startMs - LEAD_SECONDS * 1000)}>
-              {holiday.short}零点前 {LEAD_SECONDS} 秒
+              {holiday.year} {holiday.short}零点前 {LEAD_SECONDS} 秒
             </button>
           ))}
           <button type="button" className="btn-ghost min-h-9! justify-start!" onClick={() => void jump(null)}>

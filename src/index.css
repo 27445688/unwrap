@@ -16,7 +16,7 @@
   --color-tint: var(--tint);
 }
 
-/* 中文标题用思源宋体的子集：只含标题里用到的那几十个字，7 KB。
+/* 中文标题用思源宋体的子集：只含标题里用到的那几十个字，13 KB。
    安卓和 Windows 没有像样的系统宋体，不自带的话标题会掉回黑体。见 scripts/title-font.mjs */
 @font-face {
   font-family: 'Unwrap Title';

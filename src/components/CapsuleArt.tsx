@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import type { HolidayId } from '../lib/holidays'
+import type { Theme } from '../lib/holidays'
 
 // 三个节日的胶囊图形。静止时就是封好的样子；
 // data-part 标出的部件（note 纸条、lid 盖子、lid-back 翻开的封口、seal 封口装饰、rays 拆开时透出来的光）
@@ -155,8 +155,8 @@ function RedPacket({ className }: { className?: string }) {
   )
 }
 
-export function CapsuleArt({ holiday, className }: { holiday: HolidayId; className?: string }) {
-  if (holiday === 'christmas') return <GiftBox className={className} />
-  if (holiday === 'newyear') return <Envelope className={className} />
+export function CapsuleArt({ theme, className }: { theme: Theme; className?: string }) {
+  if (theme === 'christmas') return <GiftBox className={className} />
+  if (theme === 'newyear') return <Envelope className={className} />
   return <RedPacket className={className} />
 }

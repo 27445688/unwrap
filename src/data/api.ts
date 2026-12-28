@@ -45,12 +45,19 @@ export async function fetchSession(): Promise<SessionUser | null> {
   return user
 }
 
-/** 注册。返回的恢复码只有这一次机会看到 */
-export async function register(name: string, password: string): Promise<{ user: SessionUser; recoveryCode: string }> {
+/**
+ * 注册。返回的恢复码只有这一次机会看到。
+ * signal 只管得住请求发出去之前：发出去以后账号可能已经建好了，这时中断只会让人看不到恢复码，所以不理会
+ */
+export async function register(name: string, password: string, signal: AbortSignal): Promise<{ user: SessionUser; recoveryCode: string }> {
   const challenge = await get<{ salt: string; bits: number }>('/challenge')
-  const nonce = await solveChallenge(challenge.salt, challenge.bits)
+  const nonce = await solveChallenge(challenge.salt, challenge.bits, signal)
+  signal.throwIfAborted()
   return post('/register', { name, password, challenge, nonce })
 }
+
+/** 重新生成恢复码，旧的随即作废 */
+export const renewRecoveryCode = (password: string) => post<{ recoveryCode: string }>('/recovery-code', { password }).then((r) => r.recoveryCode)
 
 export const login = (name: string, password: string) =>
   post<{ user: SessionUser }>('/login', { name, password }).then((r) => r.user)
@@ -75,7 +82,8 @@ export const editMessage = (messageId: string, text: string) => post<Message>(`/
 
 export const deleteMessage = (messageId: string) => post(`/messages/${messageId}/delete`)
 
-export const toggleLike = (messageId: string) => post<{ liked: boolean; likes: number }>(`/messages/${messageId}/like`)
+/** 点赞（liked 为 true）或者取消 */
+export const likeMessage = (messageId: string, liked: boolean) => post<{ liked: boolean; likes: number }>(`/messages/${messageId}/like`, { liked })
 
 export const listComments = (messageId: string) => get<Comment[]>(`/messages/${messageId}/comments`)
 
@@ -86,6 +94,8 @@ export const reportMessage = (messageId: string) => post(`/messages/${messageId}
 export const editComment = (commentId: string, text: string) => post<Comment>(`/comments/${commentId}/edit`, { text })
 
 export const deleteComment = (commentId: string) => post(`/comments/${commentId}/delete`)
+
+export const reportComment = (commentId: string) => post(`/comments/${commentId}/report`)
 
 // ---------- 胶囊 ----------
 
@@ -102,7 +112,16 @@ export const listCapsuleComments = (capsuleId: string) => get<Comment[]>(`/capsu
 
 export const addCapsuleComment = (capsuleId: string, text: string) => post<Comment>(`/capsules/${capsuleId}/comments`, { text })
 
+/** 删掉自己封的胶囊，两边都没有了 */
 export const deleteCapsule = (capsuleId: string) => post(`/capsules/${capsuleId}/delete`)
+
+/** 把收到的胶囊从自己这边移除，封的人那边还在 */
+export const removeCapsule = (capsuleId: string) => post(`/capsules/${capsuleId}/remove`)
+
+/** 拒收名单：不接收这些人送的胶囊 */
+export const listBlocks = () => get<string[]>('/blocks')
+
+export const setBlocked = (name: string, blocked: boolean) => post('/blocks', { name, blocked })
 
 // ---------- 管理 ----------
 
@@ -112,8 +131,12 @@ export const listHidden = (holiday: HolidayId) => get<ModerationItem[]>(`/admin/
 
 export const pinMessage = (messageId: string, pinned: boolean) => post(`/admin/messages/${messageId}/pin`, { pinned })
 
-export const hideMessage = (messageId: string, hidden = true) => post(`/admin/messages/${messageId}/hide`, { hidden })
+/** 留言和评论处理起来一样，只差在接口的路径上 */
+type Moderated = Pick<ModerationItem, 'kind' | 'id'>
+const adminPath = ({ kind, id }: Moderated) => `/admin/${kind === 'message' ? 'messages' : 'comments'}/${id}`
 
-export const dismissReports = (messageId: string) => post(`/admin/messages/${messageId}/dismiss`)
+export const setHidden = (item: Moderated, hidden: boolean) => post(`${adminPath(item)}/hide`, { hidden })
+
+export const dismissReports = (item: Moderated) => post(`${adminPath(item)}/dismiss`)
 
 export const banUser = (name: string, banned = true) => post('/admin/users/ban', { name, banned })

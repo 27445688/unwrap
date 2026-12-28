@@ -1,10 +1,11 @@
 import { EyeOff, Flag, Heart, MessageCircle, Pencil, Pin, Trash } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { addComment, deleteMessage, editMessage, hideMessage, listComments, pinMessage, reportMessage, toggleLike } from '../data/api'
+import { addComment, deleteMessage, editMessage, likeMessage, listComments, pinMessage, reportMessage, setHidden } from '../data/api'
 import type { Message } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
 import { timeAgo } from '../lib/format'
+import { holidayOf } from '../lib/holidays'
 import { requireLogin, useSession } from '../lib/session'
 import { BURST_COLORS } from '../lib/theme'
 import { toast } from '../lib/toast'
@@ -52,7 +53,8 @@ export function MessageCard({
 
   async function onLike() {
     if (!(await requireLogin())) return
-    // 先在界面上变过来，再等服务器的结果；失败就改回去
+    // 先在界面上变过来，再等服务器的结果；失败就改回去。
+    // 要赞还是要取消，按点下去那一刻看到的来：没登录时心都是空的，点了就是要赞，哪怕登录以后才知道以前赞过
     const before = like
     const liked = !like.liked
     setTouched(true)
@@ -60,10 +62,10 @@ export function MessageCard({
     setBumps((n) => n + 1)
     if (liked) {
       const box = likeButton.current!.getBoundingClientRect()
-      fxBurst(box.left + 21, box.top + box.height / 2, BURST_COLORS[message.holiday], 14, 0.8)
+      fxBurst(box.left + 21, box.top + box.height / 2, BURST_COLORS[holidayOf(message.holiday).theme], 14, 0.8)
     }
     try {
-      setLike(await toggleLike(message.id))
+      setLike(await likeMessage(message.id, liked))
     } catch (error) {
       setLike(before)
       toast(messageOf(error))
@@ -83,7 +85,7 @@ export function MessageCard({
   async function onHide() {
     if (!window.confirm(`隐藏 ${message.author} 的这条留言？`)) return
     try {
-      await hideMessage(message.id)
+      await setHidden({ kind: 'message', id: message.id }, true)
       setGone(true)
       toast('已隐藏，可以在下面的管理里恢复')
       onModerated()
@@ -283,6 +285,8 @@ export function MessageCard({
           onAdded={() => setCommentCount((n) => n + 1)}
           onRemoved={() => setCommentCount((n) => Math.max(0, n - 1))}
           moderator={user?.admin}
+          reportable
+          rev={message}
         />
       )}
     </article>

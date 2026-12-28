@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 
 /** 会把 message 原样返回给用户的错误 */
 export class HttpError extends Error {
@@ -152,5 +153,6 @@ export async function sendStatic(res: ServerResponse, root: string, path: string
       : {}),
   })
   if (method === 'HEAD') res.end()
-  else createReadStream(file).pipe(res)
+  // 不能直接 pipe：对方中途断开时文件不会跟着关，每断一次漏一个句柄；读文件出错也没人接住，整个进程会退出
+  else await pipeline(createReadStream(file), res)
 }

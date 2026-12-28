@@ -7,13 +7,14 @@ import { FxOverlay } from './components/FxOverlay'
 import { Hero } from './components/Hero'
 import { TopBar } from './components/TopBar'
 import { Wall } from './components/Wall'
+import { KeyCardDialog } from './components/KeyCardDialog'
 import { ZeroMoment } from './components/ZeroMoment'
 import { Toaster } from './components/ui/Toaster'
 import { listCapsules } from './data/api'
 import type { Capsule, Message } from './data/types'
 import { now, settleClock } from './lib/clock'
 import { messageOf } from './lib/errors'
-import { currentHoliday, holidayOf, phaseOf, type HolidayId } from './lib/holidays'
+import { currentHoliday, holidayOf, phaseOf, seasonOf, type HolidayId } from './lib/holidays'
 import { loadSession, useSession } from './lib/session'
 import { preloadSounds, useSoundOn } from './lib/sound'
 import { toast } from './lib/toast'
@@ -32,8 +33,10 @@ export default function App() {
   const [freshId, setFreshId] = useState<string | null>(null)
   // 胶囊列表连同它属于谁一起存：换了账号，上一个人的列表立刻不再显示
   const [owned, setOwned] = useState<{ owner: string; list: Capsule[] }>({ owner: '', list: [] })
+  /** 列表有变动就加一，向服务器重新要一遍 */
+  const [capsuleRev, setCapsuleRev] = useState(0)
   const [heroVisible, setHeroVisible] = useState(true)
-  const { user, asking } = useSession()
+  const { user, asking, keyCard } = useSession()
   const [heroBox, setHeroBox] = useState<ContentBox | null>(null)
   const [replay, setReplay] = useState(0)
   const [moderationRev, setModerationRev] = useState(0)
@@ -41,8 +44,8 @@ export default function App() {
 
   // 配色跟着节日走（见 index.css 里的 data-holiday）
   useLayoutEffect(() => {
-    document.documentElement.dataset.holiday = holidayId
-  }, [holidayId])
+    document.documentElement.dataset.holiday = holiday.theme
+  }, [holiday.theme])
 
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setHeroVisible(entry.isIntersecting), {
@@ -55,8 +58,8 @@ export default function App() {
   // 开了声音：把当前节日用得上的音效先下载好。没开的访客一个文件也不会下载
   const soundOn = useSoundOn()
   useEffect(() => {
-    if (soundOn) preloadSounds(holidayId)
-  }, [soundOn, holidayId])
+    if (soundOn) preloadSounds(holiday.theme)
+  }, [soundOn, holiday.theme])
 
   // 访客自己切过节日没有。没切过的话，和服务器对完表再按准确的时间选一次默认的节日：
   // 第一次渲染用的是访客设备上的钟，可能不准
@@ -72,7 +75,9 @@ export default function App() {
       })
   }, [])
 
-  // 登录、退出、换账号后，胶囊列表跟着换
+  // 登录、退出、换账号后，胶囊列表跟着换。
+  // 新的一次请求发出去，上一次的结果就作废：没登录时写好胶囊、登录后马上封存的人，两个请求前后脚发出，
+  // 封存之前的那份列表可能后到，不能让它把刚封好的胶囊盖掉
   const userName = user?.name
   const capsules = userName && owned.owner === userName ? owned.list : []
   useEffect(() => {
@@ -84,7 +89,7 @@ export default function App() {
     return () => {
       alive = false
     }
-  }, [userName])
+  }, [userName, capsuleRev])
 
   useEffect(() => {
     onSceneEvent((event) => {
@@ -110,7 +115,13 @@ export default function App() {
 
   function onSealed(capsule: Capsule) {
     setDraft('')
-    setOwned((current) => ({ ...current, list: [...current.list, capsule] }))
+    setOwned((current) => ({ owner: capsule.from, list: [...(current.owner === capsule.from ? current.list : []), capsule] }))
+    refreshCapsules()
+  }
+
+  function onCapsuleGone(id: string) {
+    setOwned((current) => ({ ...current, list: current.list.filter((c) => c.id !== id) }))
+    refreshCapsules()
   }
 
   function onSelect(id: HolidayId) {
@@ -119,17 +130,19 @@ export default function App() {
   }
 
   const onModerated = () => setModerationRev((n) => n + 1)
+  const refreshCapsules = () => setCapsuleRev((n) => n + 1)
+  const christmas = seasonOf(holiday).find((h) => h.theme === 'christmas')!
 
   return (
     <>
       <SceneStage
-        holiday={holidayId}
+        holiday={holiday}
         quiet={!heroVisible || compose !== null}
-        gifts={capsules.filter((c) => c.holiday === 'christmas').length}
+        gifts={capsules.filter((c) => c.holiday === christmas.id).length}
         content={heroBox}
       />
       <div className="relative z-10">
-        <TopBar capsuleCount={capsules.length} />
+        <TopBar capsuleCount={capsules.length} onBlocksChanged={refreshCapsules} />
         <main>
           <Hero
             ref={hero}
@@ -149,7 +162,8 @@ export default function App() {
               capsules={capsules}
               onSeal={() => setCompose('private')}
               onGift={() => setCompose('friend')}
-              onDeleted={(id) => setOwned((current) => ({ ...current, list: current.list.filter((c) => c.id !== id) }))}
+              onDeleted={onCapsuleGone}
+              onBlocked={refreshCapsules}
             />
             <Wall
               holiday={holiday}
@@ -160,6 +174,7 @@ export default function App() {
               onCompose={() => setCompose('public')}
               moderationRev={moderationRev}
               onModerated={onModerated}
+              onSelect={onSelect}
             />
             {user?.admin && <AdminPanel holiday={holiday} rev={moderationRev} onChanged={onModerated} onSelect={onSelect} />}
             <footer className="px-5 pt-6 pb-10 text-center text-xs leading-relaxed text-ink-faint">
@@ -181,6 +196,7 @@ export default function App() {
         />
       )}
       {asking && <AuthDialog />}
+      {keyCard && <KeyCardDialog card={keyCard} />}
       <ZeroMoment holidayId={holidayId} capsules={capsules} replay={replay} onSwitch={setHolidayId} />
       <FxOverlay />
       <Toaster />

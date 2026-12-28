@@ -3,31 +3,41 @@ import { argon2, createHash, createHmac, randomBytes, randomInt, timingSafeEqual
 // ---------- 账号名 ----------
 
 /**
- * 清理账号名：全角转半角，去掉零宽字符等看不见的字符，连续空白并成一个空格。
+ * 屏幕上什么也不显示的字符：控制字符和零宽字符，各种填充符和变体选择符（DI 是 Unicode 里“默认忽略”的一类），
+ * 以及不归这两类、但画出来是一片空白的几个（盲文空格之类）。
+ * 开头那一段是例外：跟在表情后面的 U+FE0F 管着表情是彩色的还是黑白的（❄️ 和 ❄），要留着
+ */
+const INVISIBLE = /((?![0-9#*])\p{Emoji}\ufe0f)|[\p{C}\p{DI}\u2800\u303f\ufffc\u{1d159}]/gu
+
+/**
+ * 清理账号名：全角转半角，去掉看不见的字符，连续空白并成一个空格。
  * 看起来一样的名字，清理后也一样。返回 null 表示不能用。
  */
 export function cleanName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null
   const name = raw
     .normalize('NFKC')
-    .replace(/\p{C}+/gu, '')
+    .replace(INVISIBLE, (_, emoji?: string) => emoji ?? '')
     .replace(/\p{Z}+/gu, ' ')
     .trim()
   const length = [...name].length
   return length >= 1 && length <= 20 ? name : null
 }
 
-/** 判重和查找用的形式：不分大小写 */
-export const nameKey = (name: string) => name.toLowerCase()
+/** 判重和查找用的形式：不分大小写，也不分表情是彩色的还是黑白的 */
+export const nameKey = (name: string) => name.replaceAll('\ufe0f', '').toLowerCase()
 
 const RESERVED = ['admin', 'administrator', 'root', 'system', 'official', 'moderator', 'unwrap', '拆封日', '站长', '版主']
-const RESERVED_PARTS = ['管理员', '官方', '客服', '系统消息']
+const RESERVED_PARTS = ['管理员', '管理員', '官方', '客服', '系统消息']
 
-/** 容易被拿来冒充站方的名字 */
+/** 容易被拿来冒充站方的名字。中间夹着空格、标点也算 */
 export function isReserved(key: string): boolean {
-  const compact = key.replace(/\s+/g, '')
+  const compact = key.replace(/[\s\p{P}\p{S}]+/gu, '')
   return RESERVED.includes(compact) || RESERVED_PARTS.some((part) => compact.includes(part))
 }
+
+/** 拉丁字母里混着西里尔或希腊字母：这两种文字里有好些字母和拉丁字母长得一模一样，是冒充别人的老办法 */
+export const mixesLookalikes = (name: string) => /\p{Script=Latin}/u.test(name) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(name)
 
 // ---------- 密码 ----------
 

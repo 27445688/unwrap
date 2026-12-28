@@ -4,8 +4,9 @@ import { PenLine } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { PAGE_SIZE, listMessages } from '../data/api'
 import type { Message, WallSort } from '../data/types'
+import { useSeason } from '../lib/clock'
 import { messageOf } from '../lib/errors'
-import type { Holiday } from '../lib/holidays'
+import { datedName, openedUntil, type Holiday, type HolidayId } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
 import { toast } from '../lib/toast'
 import { MessageCard } from './MessageCard'
@@ -25,6 +26,7 @@ export function Wall({
   onCompose,
   moderationRev,
   onModerated,
+  onSelect,
 }: {
   holiday: Holiday
   /** 当前登录的账号名。换了人要重新拉一遍：每条留言“我赞没赞过”因人而异 */
@@ -36,7 +38,9 @@ export function Wall({
   onCompose: () => void
   moderationRev: number
   onModerated: () => void
+  onSelect: (id: HolidayId) => void
 }) {
+  const season = useSeason()
   const [tab, setTab] = useState<WallSort>('new')
   const [seenRev, setSeenRev] = useState(rev)
   // 刚发了新留言：切回“最新”，新留言才看得到
@@ -92,11 +96,13 @@ export function Wall({
   )
 
   const items = loaded?.items ?? []
+  // 同一个节日、别的年份的墙：从今年的翻回往年，或者从往年的回来
+  const otherYears = openedUntil(season).filter((h) => h.theme === holiday.theme && h.id !== holiday.id)
   return (
     <section id="wall" className="mx-auto max-w-6xl scroll-mt-4 px-4 pt-16 pb-12 sm:px-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="font-display text-3xl sm:text-4xl">{holiday.short}留言墙</h2>
+          <h2 className="font-display text-3xl sm:text-4xl">{datedName(holiday, season, 'short')}留言墙</h2>
           <p className="mt-1 text-sm text-ink-muted">贴在墙上的话所有人都能看到，喜欢就点个赞</p>
         </div>
         <div className="flex items-center gap-2">
@@ -110,7 +116,7 @@ export function Wall({
         </div>
       </div>
 
-      <div ref={list} className="mt-6 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div ref={list} className="mt-6 grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {items.map((message, i) => (
           <MessageCard
             key={message.id}
@@ -129,6 +135,23 @@ export function Wall({
           <button type="button" className="btn-ghost" onClick={() => void loadMore()}>
             再看更早的
           </button>
+        </p>
+      )}
+      {otherYears.length > 0 && (
+        <p className="mt-6 flex flex-wrap justify-center gap-2">
+          {otherYears.map((h) => (
+            <button
+              key={h.id}
+              type="button"
+              className="btn-ghost"
+              onClick={() => {
+                onSelect(h.id)
+                document.getElementById('wall')?.scrollIntoView({ behavior: 'smooth' })
+              }}
+            >
+              看 {h.year} 年的{h.short}留言墙
+            </button>
+          ))}
         </p>
       )}
     </section>

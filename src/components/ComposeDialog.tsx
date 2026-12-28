@@ -6,7 +6,7 @@ import { ApiError, createMessage, sealCapsule } from '../data/api'
 import type { Capsule, Message } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
-import { HOLIDAYS, holidayOf, phaseOf, type HolidayId } from '../lib/holidays'
+import { phaseOf, seasonAt, type Holiday, type HolidayId } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
 import { requireLogin } from '../lib/session'
 import { BURST_COLORS } from '../lib/theme'
@@ -86,12 +86,13 @@ export function ComposeDialog({
   const friendInput = useRef<HTMLInputElement>(null)
   const sealing = mode !== 'public'
 
-  // 胶囊只能封到还没到的节日；公开留言在节日当天也能贴
-  const allowed = (id: HolidayId) => {
-    const phase = phaseOf(holidayOf(id), nowMs)
+  // 只能写给当前这一季的节日。胶囊只能封到还没到的；公开留言在节日当天也能贴
+  const season = seasonAt(nowMs)
+  const allowed = (h: Holiday) => {
+    const phase = phaseOf(h, nowMs)
     return sealing ? phase === 'upcoming' : phase !== 'past'
   }
-  const holiday = HOLIDAYS.find((h) => h.id === picked && allowed(h.id)) ?? HOLIDAYS.find((h) => allowed(h.id))
+  const holiday = season.find((h) => h.id === picked && allowed(h)) ?? season.find(allowed)
   const text = draft.trim()
   const to = friend.trim()
   const canSubmit = !!holiday && text.length > 0 && (mode !== 'friend' || to.length > 0) && !busy
@@ -109,8 +110,8 @@ export function ComposeDialog({
       }
     } catch (error) {
       setBusy(false)
-      if (mode === 'friend' && error instanceof ApiError && error.status === 404) {
-        // 好友的账号名不存在：提示在输入框下面
+      if (mode === 'friend' && error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+        // 好友的账号名不存在，或者对方不接收：提示在输入框下面
         setFriendError(error.message)
         friendInput.current?.focus()
       } else {
@@ -130,7 +131,7 @@ export function ComposeDialog({
       }
       const timeline = gsap.timeline({ onComplete: () => setStage('sealed') })
       timeline.from(part('note'), { y: -118, duration: 0.6, ease: 'power2.in' }, 0.15)
-      if (holiday.id === 'christmas') {
+      if (holiday.theme === 'christmas') {
         timeline.from(part('lid'), {
           x: 46,
           y: -46,
@@ -154,7 +155,7 @@ export function ComposeDialog({
         .from(part('seal'), { scale: 0, transformOrigin: '50% 50%', duration: 0.45, ease: 'back.out(2.6)' })
         .add(() => {
           const box = art.current!.getBoundingClientRect()
-          fxBurst(box.left + box.width / 2, box.top + box.height / 2, BURST_COLORS[holiday.id], 28, 1.25)
+          fxBurst(box.left + box.width / 2, box.top + box.height / 2, BURST_COLORS[holiday.theme], 28, 1.25)
         }, '-=0.25')
         .to(art.current, { scale: 1.07, duration: 0.12, yoyo: true, repeat: 1, ease: 'power1.out' }, '<')
     },
@@ -171,7 +172,7 @@ export function ComposeDialog({
       <Dialog onClose={onClose} labelledBy={titleId}>
         <div className="flex flex-col items-center py-2 text-center" role="status">
           <div ref={art} className="size-52">
-            <CapsuleArt holiday={holiday.id} className="size-full" />
+            <CapsuleArt theme={holiday.theme} className="size-full" />
           </div>
           <h2 id={titleId} className="font-display text-gold-gradient text-3xl">
             {stage === 'sealing' ? '封存中…' : '封好了'}
@@ -264,9 +265,9 @@ export function ComposeDialog({
           <Segmented
             label={sealing ? '哪天拆开' : '贴到哪面墙'}
             value={holiday.id}
-            options={HOLIDAYS.map((h) => ({
+            options={season.map((h) => ({
               value: h.id,
-              disabled: !allowed(h.id),
+              disabled: !allowed(h),
               label: (
                 <>
                   <span className="font-medium">{h.short}</span>
@@ -279,7 +280,7 @@ export function ComposeDialog({
           />
         ) : (
           <p className="mt-2 text-sm text-tint">
-            {sealing && HOLIDAYS.some((h) => phaseOf(h, nowMs) === 'today')
+            {sealing && season.some((h) => phaseOf(h, nowMs) === 'today')
               ? '后面没有可以封存的节日了。可以改成“公开”，贴到今天的留言墙上。'
               : '三个节日都已经过去了，暂时不能再写。'}
           </p>

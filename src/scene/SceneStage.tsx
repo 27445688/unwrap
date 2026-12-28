@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { holidayOf, type HolidayId } from '../lib/holidays'
+import type { Holiday, Theme } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
 import { has3D } from '../scene3d/loaders'
 import type { Stage3D } from '../scene3d/stage'
@@ -16,7 +16,7 @@ export interface ContentBox {
   floor: number
 }
 
-const SCENES: Record<HolidayId, () => Scene> = {
+const SCENES: Record<Theme, () => Scene> = {
   christmas: createChristmas,
   newyear: createNewYear,
   spring: createSpring,
@@ -38,7 +38,7 @@ function Scene3D({
   onFail,
 }: {
   /** null：这个节日还没有三维场景，暂时让位给平面场景 */
-  holiday: HolidayId | null
+  holiday: Holiday | null
   quiet: boolean
   gifts: number
   content: ContentBox | null
@@ -74,8 +74,7 @@ function Scene3D({
     if (!ready || !current) return
     if (holiday) {
       // 场景要知道离零点还有多久、今天是不是这个节日
-      const { startMs, endMs } = holidayOf(holiday)
-      current.setSchedule(startMs, endMs)
+      current.setSchedule(holiday.startMs, holiday.endMs)
       setActiveScene(current)
     }
     current.show(holiday).catch(() => fail())
@@ -96,12 +95,12 @@ function Scene3D({
   return <canvas ref={canvas} aria-hidden="true" className="scene-canvas" />
 }
 
-function Canvas2D({ holiday, quiet, front }: { holiday: HolidayId; quiet: boolean; front: boolean }) {
+function Canvas2D({ theme, quiet, front }: { theme: Theme; quiet: boolean; front: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const engine = useRef<Engine | null>(null)
 
   useEffect(() => {
-    const created = new Engine(canvas.current!, SCENES[holiday](), !prefersReducedMotion())
+    const created = new Engine(canvas.current!, SCENES[theme](), !prefersReducedMotion())
     engine.current = created
     created.start()
     return () => {
@@ -109,7 +108,7 @@ function Canvas2D({ holiday, quiet, front }: { holiday: HolidayId; quiet: boolea
       releaseActiveScene(created)
       engine.current = null
     }
-  }, [holiday])
+  }, [theme])
 
   useEffect(() => {
     engine.current?.setQuiet(quiet)
@@ -123,11 +122,11 @@ function Canvas2D({ holiday, quiet, front }: { holiday: HolidayId; quiet: boolea
 }
 
 /** 平面场景：不支持 WebGL 或带不动三维的设备用。切换节日时新场景在旧场景上方淡入 */
-function Scene2D({ holiday, quiet }: { holiday: HolidayId; quiet: boolean }) {
-  const [layers, setLayers] = useState([{ key: 0, id: holiday }])
+function Scene2D({ theme, quiet }: { theme: Theme; quiet: boolean }) {
+  const [layers, setLayers] = useState([{ key: 0, theme }])
   const front = layers[layers.length - 1]
-  if (front.id !== holiday) {
-    setLayers([front, { key: front.key + 1, id: holiday }])
+  if (front.theme !== theme) {
+    setLayers([front, { key: front.key + 1, theme }])
   }
 
   useEffect(() => {
@@ -137,7 +136,7 @@ function Scene2D({ holiday, quiet }: { holiday: HolidayId; quiet: boolean }) {
   }, [layers])
 
   return layers.map((layer, i) => (
-    <Canvas2D key={layer.key} holiday={layer.id} quiet={quiet} front={i === layers.length - 1} />
+    <Canvas2D key={layer.key} theme={layer.theme} quiet={quiet} front={i === layers.length - 1} />
   ))
 }
 
@@ -148,18 +147,19 @@ export function SceneStage({
   gifts,
   content,
 }: {
-  holiday: HolidayId
+  holiday: Holiday
   quiet: boolean
   /** 树下属于用户的礼物个数 */
   gifts: number
   content: ContentBox | null
 }) {
   const [flat, setFlat] = useState(() => !supports3D())
-  const in3D = !flat && has3D(holiday)
+  const { theme } = holiday
+  const in3D = !flat && has3D(theme)
 
   // 从平面场景切回三维时，平面场景多留一会儿垫在下面，等三维淡入完再撤
-  const [under, setUnder] = useState<HolidayId | null>(in3D ? null : holiday)
-  if (!in3D && under !== holiday) setUnder(holiday)
+  const [under, setUnder] = useState<Theme | null>(in3D ? null : theme)
+  if (!in3D && under !== theme) setUnder(theme)
   useEffect(() => {
     if (!in3D || !under) return
     const timer = window.setTimeout(() => setUnder(null), 600)
@@ -168,7 +168,7 @@ export function SceneStage({
 
   return (
     <div className="scene-stage">
-      {under && <Scene2D holiday={under} quiet={quiet || in3D} />}
+      {under && <Scene2D theme={under} quiet={quiet || in3D} />}
       {!flat && (
         <Scene3D
           holiday={in3D ? holiday : null}

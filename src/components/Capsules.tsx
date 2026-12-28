@@ -1,17 +1,18 @@
-import { Gift, Lock, LockOpen, Trash } from 'lucide-react'
+import { Ban, Gift, Lock, LockOpen, Trash } from 'lucide-react'
 import { useState } from 'react'
-import { addCapsuleComment, deleteCapsule, listCapsuleComments, openCapsule } from '../data/api'
+import { addCapsuleComment, deleteCapsule, listCapsuleComments, openCapsule, removeCapsule, setBlocked } from '../data/api'
 import type { Capsule } from '../data/types'
 import { useNow } from '../lib/clock'
 import { messageOf } from '../lib/errors'
 import { beijingDate, remainingText } from '../lib/format'
-import { holidayOf } from '../lib/holidays'
+import { datedName, holidayOf, seasonAt } from '../lib/holidays'
 import { markOpened, useOpened } from '../lib/opened'
 import { useSession } from '../lib/session'
 import { toast } from '../lib/toast'
 import { CapsuleArt } from './CapsuleArt'
 import { CommentThread } from './CommentThread'
 import { UnwrapDialog } from './UnwrapDialog'
+import { ActionMenu } from './ui/Menu'
 
 function CapsuleCard({
   capsule,
@@ -19,14 +20,17 @@ function CapsuleCard({
   me,
   opened,
   onDeleted,
+  onBlocked,
 }: {
   capsule: Capsule
   nowMs: number
   me: string
   opened: boolean
   onDeleted: () => void
+  onBlocked: () => void
 }) {
   const holiday = holidayOf(capsule.holiday)
+  const opensOn = datedName(holiday, seasonAt(nowMs))
   const ready = nowMs >= capsule.unlockAt
   const [text, setText] = useState<string | null>(null)
   const [unwrapping, setUnwrapping] = useState(false)
@@ -66,6 +70,29 @@ function CapsuleCard({
     }
   }
 
+  // 收到了不想要的：只能从自己这边移除，封的人那边还在；或者干脆不再接收这个人送的
+  async function onRemove() {
+    if (!window.confirm(`把 ${capsule.from} 送的这个胶囊移除？移除以后找不回来。对方那边还在，也不会知道。`)) return
+    try {
+      await removeCapsule(capsule.id)
+      toast('已移除')
+      onDeleted()
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
+  async function onBlock() {
+    if (!window.confirm(`拒收 ${capsule.from} 送的胶囊？以后送不过来，已经收到的也都收起来。想取消，点右上角的账号名，再点“拒收名单”。`)) return
+    try {
+      await setBlocked(capsule.from, true)
+      toast(`已拒收 ${capsule.from}`)
+      onBlocked()
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
   return (
     <li className={`card p-4 ${ready && !opened ? 'card-ready' : ''}`}>
       <div className="flex items-center gap-4">
@@ -77,7 +104,7 @@ function CapsuleCard({
           aria-expanded={ready && opened ? text !== null : undefined}
           aria-label={
             !ready
-              ? `${whose}的${holiday.capsule}，${holiday.name}开封，还没到时间`
+              ? `${whose}的${holiday.capsule}，${opensOn}开封，还没到时间`
               : opened
                 ? `${whose}的${holiday.capsule}，已经拆开，${text === null ? '再看一遍' : '收起来'}`
                 : `拆开${whose}的${holiday.capsule}`
@@ -85,7 +112,7 @@ function CapsuleCard({
         >
           {/* 晃的是里面的图形，按钮本身不动，点起来不会落空 */}
           <span className={`block ${ready && !opened ? 'capsule-ready' : ''}`}>
-            <CapsuleArt holiday={capsule.holiday} className="size-24" />
+            <CapsuleArt theme={holiday.theme} className="size-24" />
           </span>
         </button>
         <div className="min-w-0">
@@ -96,7 +123,7 @@ function CapsuleCard({
             ) : (
               <Lock size={15} className="text-ink-faint" aria-hidden="true" />
             )}
-            {holiday.name}开封
+            {opensOn}开封
           </p>
           <p className="mt-0.5 text-sm text-ink-muted tabular-nums">
             {!ready
@@ -107,9 +134,9 @@ function CapsuleCard({
                   : '已经拆开'
                 : '到时间了，点一下拆开'}
           </p>
-          <p className="mt-0.5 flex items-center text-xs text-ink-faint">
-            封于 {beijingDate(capsule.createdAt)}
-            {capsule.from === me && (
+          <div className="mt-0.5 flex items-center text-xs text-ink-faint">
+            封于 {beijingDate(capsule.createdAt, nowMs)}
+            {capsule.from === me ? (
               <button
                 type="button"
                 aria-label="删除这个胶囊"
@@ -119,8 +146,17 @@ function CapsuleCard({
               >
                 <Trash size={14} aria-hidden="true" />
               </button>
+            ) : (
+              <ActionMenu
+                className="-my-3.5 ml-0.5"
+                label="收到的胶囊：更多操作"
+                actions={[
+                  { label: '移除', icon: <Trash size={15} aria-hidden="true" />, onSelect: () => void onRemove() },
+                  { label: '拒收此人', icon: <Ban size={15} aria-hidden="true" />, danger: true, onSelect: () => void onBlock() },
+                ]}
+              />
             )}
-          </p>
+          </div>
         </div>
       </div>
       {text !== null && (
@@ -152,11 +188,13 @@ export function Capsules({
   onSeal,
   onGift,
   onDeleted,
+  onBlocked,
 }: {
   capsules: Capsule[]
   onSeal: () => void
   onGift: () => void
   onDeleted: (id: string) => void
+  onBlocked: () => void
 }) {
   const nowMs = useNow()
   const { user } = useSession()
@@ -186,7 +224,7 @@ export function Capsules({
           {user ? '还没有胶囊。写一句给节日那天的自己，或者悄悄送一个给好友。' : '登录后，你封的和别人送你的胶囊都会出现在这里。'}
         </p>
       ) : (
-        <ul className="mt-6 grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="mt-6 grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {capsules.map((capsule) => (
             <CapsuleCard
               key={capsule.id}
@@ -195,6 +233,7 @@ export function Capsules({
               me={user.name}
               opened={opened.has(capsule.id)}
               onDeleted={() => onDeleted(capsule.id)}
+              onBlocked={onBlocked}
             />
           ))}
         </ul>

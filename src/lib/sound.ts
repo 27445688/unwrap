@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { HolidayId } from './holidays'
+import type { Theme } from './holidays'
 import { Throttle } from './soundmix'
 
 // 音效。默认关闭，访客自己点开，选择记在这台设备上。
@@ -40,7 +40,7 @@ const VOLUME: Record<SoundName, number> = {
 }
 
 /** 哪个节日用得上哪些声音：开了声音之后先把它们下载好 */
-const NEEDED: Record<HolidayId, SoundName[]> = {
+const NEEDED: Record<Theme, SoundName[]> = {
   christmas: ['boom', 'boom-big', 'crackle', 'chime', 'paper', 'sleigh', 'whistle'],
   newyear: ['boom', 'boom-big', 'crackle', 'chime', 'paper', 'bell', 'cheer'],
   spring: ['boom', 'boom-big', 'crackle', 'chime', 'paper', 'firecrackers', 'gong', 'drums'],
@@ -116,9 +116,9 @@ function ensure(file: string) {
 }
 
 /** 把这个节日用得上的声音先下载好（没开声音时什么也不做） */
-export function preloadSounds(holiday: HolidayId) {
+export function preloadSounds(theme: Theme) {
   if (!on) return
-  for (const name of NEEDED[holiday]) for (const file of FILES[name]) ensure(file)
+  for (const name of NEEDED[theme]) for (const file of FILES[name]) ensure(file)
 }
 
 export interface PlayOptions {

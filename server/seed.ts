@@ -2,13 +2,13 @@
 // 只用于本地开发，不要在线上运行。
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { HOLIDAYS, type HolidayId } from '../src/lib/holidays.ts'
+import { seasonAt, type Theme } from '../src/lib/holidays.ts'
 import { nameKey } from './auth.ts'
 import { openDb, transaction } from './db.ts'
 
 type Row = [author: string, text: string, likes: number, minutesAgo: number, comments?: [string, string][]]
 
-const SEED: Record<HolidayId, Row[]> = {
+const SEED: Record<Theme, Row[]> = {
   christmas: [
     ['阿树', '希望平安夜那天下雪，哪怕只下五分钟。', 16, 14, [['晚风', '南方人表示同款愿望'], ['Momo', '会下的']]],
     ['橘子汽水', '今年第一次一个人过圣诞，给自己买了一棵小树，挺好的。', 12, 52, [['山野来信', '一个人也要好好过节']]],
@@ -69,9 +69,9 @@ const userId = (name: string) => {
 transaction(db, () => {
   // 点赞得有人来点：再造一批只负责点赞的演示账号
   const fans = Array.from({ length: 40 }, (_, i) => userId(`演示用户${i + 1}`))
-  for (const holiday of HOLIDAYS) {
+  for (const holiday of seasonAt(now)) {
     // 时间早的先插入，id 的先后和时间先后才一致
-    for (const [author, text, likes, minutesAgo, comments = []] of [...SEED[holiday.id]].reverse()) {
+    for (const [author, text, likes, minutesAgo, comments = []] of [...SEED[holiday.theme]].reverse()) {
       const createdAt = now - minutesAgo * 60_000
       const id = Number(
         db

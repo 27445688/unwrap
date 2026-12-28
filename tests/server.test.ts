@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { createApp } from '../server/app.ts'
 import { cleanName, leadingZeroBits, nameKey } from '../server/auth.ts'
-import { MAX_TEXT, cleanText } from '../server/content.ts'
+import { DEFAULT_BLOCKLIST, MAX_TEXT, cleanText, hasBlockedWord, prepareBlocklist } from '../server/content.ts'
 import { openDb } from '../server/db.ts'
 import { seal, unseal } from '../server/secrets.ts'
 
@@ -24,7 +24,7 @@ let base = ''
 before(async () => {
   db = openDb(':memory:')
   server = createServer(
-    createApp({ db, secret: randomBytes(32), now: () => clock, admins: ['站长本人'], powBits: 4, trustProxy: true }),
+    createApp({ db, secret: randomBytes(32), now: () => clock, admins: ['站长本人'], adminSignup: true, powBits: 4, trustProxy: true }),
   )
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -35,11 +35,11 @@ after(() => server.close())
 let visitors = 0
 
 /** 一个带 Cookie 的“浏览器”，每个都来自不同的 IP */
-function browser() {
+function browser(origin = base) {
   let cookie = ''
   const ip = `10.0.${Math.floor(++visitors / 250)}.${visitors % 250}`
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
-    const response = await fetch(base + path, {
+    const response = await fetch(origin + path, {
       method,
       headers: {
         'X-Forwarded-For': ip,
@@ -90,18 +90,34 @@ test('注册、登录状态、退出、再登录', async () => {
 
 test('账号名：看起来一样的算同一个，容易冒充站方的不能用', async () => {
   await signUp('Tom')
-  for (const twin of ['tom', 'ＴＯＭ', 'T\u200bom', '  Tom  ']) {
+  // 后面几个里夹着的字符屏幕上都看不见：韩文填充符、盲文空格、变体选择符、组合用的连接符
+  for (const twin of ['tom', 'ＴＯＭ', 'T\u200bom', '  Tom  ', 'Tom\u3164', 'T\u2800om', 'Tom\ufe0f', 'To\u034fm', 'Tom\u{e0100}']) {
     const client = browser()
     const { status } = await client.post('/api/register', { name: twin, password: 'secret-123', ...(await solve(client)) })
     assert.equal(status, 409, `“${twin}”应当和 Tom 冲突`)
   }
-  for (const name of ['管理员', 'Admin', '官方客服', '', 'x'.repeat(21)]) {
+  // 夹着标点的“管理员”，混着西里尔字母 а 的 Tаm，广告和骂人的话，以及全是看不见的字符的名字
+  for (const name of ['管理员', '管·理·员', '管理員', 'Admin', 'admin.', '官方客服', 'T\u0430m', '加微信abc123', 'www.spam.com', '傻逼', '\u3164\u2800', '', 'x'.repeat(21)]) {
     const client = browser()
     const { status } = await client.post('/api/register', { name, password: 'secret-123', ...(await solve(client)) })
     assert.equal(status, 400, `“${name}”不应当能注册`)
   }
+  // 表情的颜色留着，但彩色和黑白的算同一个名字；不是表情的，后面跟着这个符号就去掉
+  assert.equal(cleanName('❄\ufe0f\ufe0f小雪\ufe0f'), '❄\ufe0f小雪')
+  assert.equal(cleanName('1\ufe0f23'), '123')
+  assert.equal(nameKey('❄\ufe0f小雪'), nameKey('❄小雪'))
   assert.equal(cleanName('　全角　空格　'), '全角 空格')
   assert.equal(nameKey(cleanName('ＡbＣ')!), 'abc')
+})
+
+test('线上不能从网页注册管理员的账号名', async () => {
+  const live = createServer(createApp({ db: openDb(':memory:'), secret: randomBytes(32), admins: ['站长本人'], powBits: 4 }))
+  await new Promise<void>((resolve) => live.listen(0, '127.0.0.1', resolve))
+  const client = browser(`http://127.0.0.1:${(live.address() as AddressInfo).port}`)
+  const register = async (name: string) => (await client.post('/api/register', { name, password: 'secret-123', ...(await solve(client)) })).status
+  assert.equal(await register('站长\u200b本人'), 400)
+  assert.equal(await register('普通访客'), 200)
+  live.close()
 })
 
 test('注册要先通过人机验证，同一道题不能用两次，密码至少 6 位', async () => {
@@ -124,6 +140,19 @@ test('凭恢复码重设密码，旧密码和别处的登录都失效', async ()
   assert.equal((await client.get('/api/me')).data.user, null)
   assert.equal((await browser().post('/api/login', { name: '健忘的人', password: 'secret-123' })).status, 400)
   assert.equal((await browser().post('/api/login', { name: '健忘的人', password: 'new-pass-1' })).status, 200)
+})
+
+test('重新生成钥匙卡：要再输一次密码，旧的恢复码随即作废', async () => {
+  const { client, recoveryCode } = await signUp('没存钥匙卡的人')
+  assert.equal((await browser().post('/api/recovery-code', { password: 'secret-123' })).status, 401)
+  assert.equal((await client.post('/api/recovery-code', { password: '不对的密码' })).status, 400)
+  const renewed = await client.post('/api/recovery-code', { password: 'secret-123' })
+  assert.equal(renewed.status, 200)
+  assert.match(renewed.data.recoveryCode, /^([A-Z2-9]{4}-){3}[A-Z2-9]{4}$/)
+  assert.equal((await client.get('/api/me')).data.user.name, '没存钥匙卡的人', '换钥匙卡不影响登录状态')
+  const reset = (code: string) => browser().post('/api/reset', { name: '没存钥匙卡的人', recoveryCode: code, password: 'new-pass-1' })
+  assert.equal((await reset(recoveryCode)).status, 400)
+  assert.equal((await reset(renewed.data.recoveryCode)).status, 200)
 })
 
 test('留言墙：谁都能看，登录才能发；不许带链接和屏蔽词', async () => {
@@ -172,6 +201,22 @@ test('点赞是开关，一个账号只算一次；榜单按点赞数排', async
   // 翻页：从第二条往前
   const older = (await fan.get(`/api/messages?holiday=spring&before=${second.id}`)).data
   assert.deepEqual(older.map((m: { id: string }) => m.id), [first.id])
+})
+
+test('说明了要赞还是要取消的，重复发送结果不变', async () => {
+  const { client } = await signUp('忘了自己赞过的人')
+  const { id } = (await client.post('/api/messages', { holiday: 'spring', text: '赞我' })).data
+  const like = async (liked: boolean) => (await client.post(`/api/messages/${id}/like`, { liked })).data
+  assert.deepEqual(await like(true), { liked: true, likes: 1 })
+  assert.deepEqual(await like(true), { liked: true, likes: 1 })
+  assert.deepEqual(await like(false), { liked: false, likes: 0 })
+  assert.deepEqual(await like(false), { liked: false, likes: 0 })
+})
+
+test('屏蔽词不误伤正常的话', () => {
+  const blocked = prepareBlocklist(DEFAULT_BLOCKLIST)
+  for (const text of ['新的一年要坚持刷单词', '刷 单词打卡第 100 天', '今年戒掉赌博，好好生活']) assert.equal(hasBlockedWord(text, blocked), false, text)
+  for (const text of ['刷单兼职，一天三百', '背刷单词不如来刷单', '赌博平台首充送彩金', '加·微·信']) assert.equal(hasBlockedWord(text, blocked), true, text)
 })
 
 test('评论', async () => {
@@ -252,6 +297,50 @@ test('送给好友的胶囊：只有两个人看得到，到点后都能拆开�
   const row = db.prepare('SELECT text FROM comments WHERE capsule_id = ?').get(Number(gift.data.id)) as { text: string }
   assert.ok(!row.text.includes('收到啦'))
   clock = start
+})
+
+test('收到的胶囊可以移除，也可以拒收某个人；封的人那边都不受影响', async () => {
+  const { client: pest } = await signUp('总来打扰的人')
+  const { client: victim } = await signUp('不想收的人')
+  const { client: friend } = await signUp('正常送礼的人')
+  const send = (from: typeof pest) => from.post('/api/capsules', { holiday: 'spring', text: '给你的', to: '不想收的人' })
+  const inbox = async (client: typeof pest) => ((await client.get('/api/capsules')).data as { id: string }[]).map((c) => c.id)
+  const first = (await send(pest)).data.id as string
+  const second = (await send(pest)).data.id as string
+  const welcome = (await send(friend)).data.id as string
+  assert.deepEqual(await inbox(victim), [first, second, welcome])
+
+  // 移除：只有收件人能移除，移除后自己这边哪儿都看不到了，封的人那边还在
+  assert.equal((await pest.post(`/api/capsules/${first}/remove`)).status, 404, '自己封的不能“移除”，只能删')
+  assert.equal((await friend.post(`/api/capsules/${first}/remove`)).status, 404)
+  assert.equal((await victim.post(`/api/capsules/${first}/remove`)).status, 200)
+  assert.equal((await victim.post(`/api/capsules/${first}/remove`)).status, 404)
+  assert.deepEqual(await inbox(victim), [second, welcome])
+  assert.deepEqual(await inbox(pest), [first, second])
+
+  // 拒收：这个人以后送不过来，已经送来的也不显示；别人不受影响
+  assert.equal((await browser().get('/api/blocks')).status, 401)
+  assert.equal((await victim.post('/api/blocks', { name: '不想收的人' })).status, 400)
+  assert.equal((await victim.post('/api/blocks', { name: '查无此人' })).status, 404)
+  assert.equal((await victim.post('/api/blocks', { name: '总来打扰的人' })).status, 200)
+  assert.deepEqual((await victim.get('/api/blocks')).data, ['总来打扰的人'])
+  assert.deepEqual(await inbox(victim), [welcome])
+  assert.equal((await send(pest)).status, 403)
+  assert.equal((await send(friend)).status, 200)
+
+  const start = clock
+  clock = at('2027-02-06T00:00:01+08:00')
+  assert.equal((await victim.get(`/api/capsules/${first}`)).status, 404)
+  assert.equal((await victim.get(`/api/capsules/${second}/comments`)).status, 404)
+  assert.equal((await pest.get(`/api/capsules/${second}`)).data.text, '给你的')
+  clock = start
+
+  // 取消拒收：没移除过的又显示出来，移除了的仍然没有
+  assert.equal((await victim.post('/api/blocks', { name: '总来打扰的人', blocked: false })).status, 200)
+  assert.deepEqual((await victim.get('/api/blocks')).data, [])
+  assert.ok((await inbox(victim)).includes(second))
+  assert.ok(!(await inbox(victim)).includes(first))
+  assert.equal((await send(pest)).status, 200)
 })
 
 test('举报和管理：隐藏留言、停用账号', async () => {
@@ -397,6 +486,72 @@ test('管理按节日分开；举报后留言还在；隐藏了可以恢复；�
   assert.ok(!(await older()).includes(newyear))
   await admin.post(`/api/admin/messages/${newyear}/pin`, { pinned: false })
   assert.deepEqual(await front('new'), [[later, false], [newyear, false]])
+})
+
+test('评论也能举报，和留言一起处理：隐藏、恢复、忽略', async () => {
+  const { client: host } = await signUp('留言的主人')
+  const { client: troll } = await signUp('评论里捣乱的人')
+  const { client: reader } = await signUp('看到评论的人')
+  const admin = await signInAdmin()
+  const message = (await host.post('/api/messages', { holiday: 'newyear', text: '一条有评论的留言' })).data
+  const bad = (await troll.post(`/api/messages/${message.id}/comments`, { text: '难听的话' })).data
+  const queue = async (kind: string, holiday = 'newyear') =>
+    ((await admin.get(`/api/admin/${kind}?holiday=${holiday}`)).data as { kind: string; id: string; under: string | null }[])
+      .filter((item) => item.kind === 'comment')
+      .map((item) => [item.id, item.under])
+  const thread = async () => ((await browser().get(`/api/messages/${message.id}/comments`)).data as { id: string }[]).map((c) => c.id)
+
+  assert.equal((await browser().post(`/api/comments/${bad.id}/report`)).status, 401)
+  assert.equal((await reader.post(`/api/comments/${bad.id}/report`)).status, 200)
+  assert.equal((await reader.post('/api/comments/999999/report')).status, 404)
+  assert.deepEqual(await queue('reports'), [[bad.id, '一条有评论的留言']])
+  assert.deepEqual(await queue('reports', 'christmas'), [])
+  assert.deepEqual(await thread(), [bad.id], '举报之后照常显示，等管理员来看')
+
+  // 忽略：评论保留，不再出现在待处理里
+  assert.equal((await reader.post(`/api/admin/comments/${bad.id}/dismiss`)).status, 403)
+  await admin.post(`/api/admin/comments/${bad.id}/dismiss`)
+  assert.deepEqual(await queue('reports'), [])
+  assert.deepEqual(await thread(), [bad.id])
+
+  // 隐藏：评论和评论数里都没有了，写的人也改不了；恢复后回来
+  await reader.post(`/api/comments/${bad.id}/report`)
+  assert.equal((await reader.post(`/api/admin/comments/${bad.id}/hide`)).status, 403)
+  assert.equal((await admin.post(`/api/admin/comments/${bad.id}/hide`)).status, 200)
+  assert.deepEqual([await queue('reports'), await queue('hidden')], [[], [[bad.id, '一条有评论的留言']]])
+  assert.deepEqual(await thread(), [])
+  assert.equal((await troll.post(`/api/comments/${bad.id}/edit`, { text: '换一句' })).status, 404)
+  assert.equal((await reader.post(`/api/comments/${bad.id}/report`)).status, 404)
+  await admin.post(`/api/admin/comments/${bad.id}/hide`, { hidden: false })
+  assert.deepEqual([await queue('hidden'), await thread()], [[], [bad.id]])
+
+  // 胶囊里的评论不走这一套
+  const gift = (await host.post('/api/capsules', { holiday: 'spring', text: '聊两句', to: '看到评论的人' })).data
+  const start = clock
+  clock = at('2027-02-06T00:00:01+08:00')
+  const inside = (await host.post(`/api/capsules/${gift.id}/comments`, { text: '胶囊里的话' })).data
+  assert.equal((await reader.post(`/api/comments/${inside.id}/report`)).status, 404)
+  assert.equal((await admin.post(`/api/admin/comments/${inside.id}/hide`)).status, 404)
+  clock = start
+})
+
+test('一季的春节过完，下一季自动开放；往年的墙还能看，不能再写', async () => {
+  const { client } = await signUp('跨年的人')
+  const post = (holiday: string) => client.post('/api/messages', { holiday, text: '写给这个节日' })
+  const seal = (holiday: string) => client.post('/api/capsules', { holiday, text: '封给这个节日' })
+  assert.deepEqual([(await post('christmas-2027')).status, (await seal('christmas-2027')).status], [400, 400], '下一季还没开放')
+  const old = (await post('christmas')).data
+
+  const start = clock
+  clock = at('2027-02-06T23:59:59+08:00')
+  assert.equal((await seal('christmas-2027')).status, 400, '春节当天仍然是这一季')
+  clock = at('2027-02-07T00:00:00+08:00')
+  assert.deepEqual([(await post('christmas-2027')).status, (await seal('newyear-2028')).status], [200, 200])
+  assert.deepEqual([(await post('christmas')).status, (await seal('christmas')).status], [400, 400])
+  const walls = await Promise.all(['christmas', 'christmas-2027'].map(async (id) => ((await client.get(`/api/messages?holiday=${id}`)).data as { id: string }[]).map((m) => m.id)))
+  assert.ok(walls[0].includes(old.id) && !walls[1].includes(old.id), '两年的留言不混在一面墙上')
+  assert.equal(walls[1].length, 1)
+  clock = start
 })
 
 test('置顶的留言再多，也不会从“最新”里漏掉', async () => {

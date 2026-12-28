@@ -40,8 +40,9 @@ export interface SessionUser {
   admin: boolean
 }
 
-/** 被举报的、或者已经隐藏的留言（管理员可见） */
+/** 被举报的、或者已经隐藏的留言和评论（管理员可见） */
 export interface ModerationItem {
+  kind: 'message' | 'comment'
   id: string
   holiday: HolidayId
   author: string
@@ -50,4 +51,6 @@ export interface ModerationItem {
   hidden: boolean
   authorBanned: boolean
   reports: number
+  /** 评论贴在哪条留言下面：那条留言的开头一段。留言自己没有这一项 */
+  under: string | null
 }

@@ -26,10 +26,9 @@ export function timeAgo(ts: number, nowMs: number): string {
   return `${Math.floor(hours / 24)} 天前`
 }
 
-const beijingDateFormat = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  month: 'long',
-  day: 'numeric',
-})
+const beijing = { timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric' } as const
+const beijingDay = new Intl.DateTimeFormat('zh-CN', beijing)
+const beijingDayWithYear = new Intl.DateTimeFormat('zh-CN', { ...beijing, year: 'numeric' })
 
-export const beijingDate = (ts: number) => beijingDateFormat.format(ts)
+/** 北京时间的几月几日。快一年以前的带上年份，不然看不出是哪一年的 */
+export const beijingDate = (ts: number, nowMs: number) => (nowMs - ts > 330 * 86_400_000 ? beijingDayWithYear : beijingDay).format(ts)

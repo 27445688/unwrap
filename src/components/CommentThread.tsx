@@ -1,6 +1,6 @@
-import { Pencil, Send, Trash } from 'lucide-react'
+import { Flag, Pencil, Send, Trash } from 'lucide-react'
 import { useEffect, useEffectEvent, useState } from 'react'
-import { deleteComment, editComment } from '../data/api'
+import { deleteComment, editComment, reportComment } from '../data/api'
 import type { Comment } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
@@ -34,12 +34,18 @@ export function CommentThread({
   onAdded,
   onRemoved,
   moderator = false,
+  reportable = false,
+  rev,
 }: {
   load: () => Promise<Comment[]>
   add: (text: string) => Promise<Comment>
   onAdded?: () => void
   onRemoved?: () => void
   moderator?: boolean
+  /** 能不能举报别人的评论。留言墙上能；胶囊是两个人之间的事，不归管理员管 */
+  reportable?: boolean
+  /** 变了就重新拉一遍：管理员在别处隐藏、恢复了这里的评论 */
+  rev?: unknown
 }) {
   const { user } = useSession()
   const [comments, setComments] = useState<Comment[] | null>(null)
@@ -47,7 +53,7 @@ export function CommentThread({
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
   const nowMs = now()
 
-  // 展开时拉一次
+  // 展开时拉一次，之后 rev 变了再拉
   const fetchAll = useEffectEvent(load)
   useEffect(() => {
     let alive = true
@@ -59,7 +65,7 @@ export function CommentThread({
     return () => {
       alive = false
     }
-  }, [])
+  }, [rev])
 
   async function submit() {
     const text = draft.trim()
@@ -92,6 +98,16 @@ export function CommentThread({
       await deleteComment(comment.id)
       setComments((list) => (list ?? []).filter((c) => c.id !== comment.id))
       onRemoved?.()
+    } catch (error) {
+      toast(messageOf(error))
+    }
+  }
+
+  async function report(comment: Comment) {
+    if (!(await requireLogin()) || !window.confirm('举报这条评论？管理员会来查看。')) return
+    try {
+      await reportComment(comment.id)
+      toast('已举报，谢谢')
     } catch (error) {
       toast(messageOf(error))
     }
@@ -139,15 +155,29 @@ export function CommentThread({
                   <p className="text-sm break-words whitespace-pre-wrap">{c.text}</p>
                 )}
               </div>
-              {user && (c.author === user.name || moderator) && editing?.id !== c.id && (
-                <ActionMenu
-                  className="-my-2 -mr-2 shrink-0 self-start"
-                  label="评论的更多操作"
-                  actions={[
-                    { label: '编辑', icon: <Pencil size={15} aria-hidden="true" />, onSelect: () => setEditing({ id: c.id, text: c.text }) },
-                    { label: '删除', icon: <Trash size={15} aria-hidden="true" />, danger: true, onSelect: () => void remove(c) },
-                  ]}
-                />
+              {user && (c.author === user.name || moderator) ? (
+                editing?.id !== c.id && (
+                  <ActionMenu
+                    className="-my-2 -mr-2 shrink-0 self-start"
+                    label="评论的更多操作"
+                    actions={[
+                      { label: '编辑', icon: <Pencil size={15} aria-hidden="true" />, onSelect: () => setEditing({ id: c.id, text: c.text }) },
+                      { label: '删除', icon: <Trash size={15} aria-hidden="true" />, danger: true, onSelect: () => void remove(c) },
+                    ]}
+                  />
+                )
+              ) : (
+                reportable && (
+                  <button
+                    type="button"
+                    aria-label="举报这条评论"
+                    title="举报这条评论"
+                    onClick={() => void report(c)}
+                    className="-my-2 -mr-2 inline-grid size-11 shrink-0 place-items-center self-start rounded-full text-ink-faint transition-colors hover:bg-raised hover:text-ink"
+                  >
+                    <Flag size={13} aria-hidden="true" />
+                  </button>
+                )
               )}
             </li>
           ))}

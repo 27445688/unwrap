@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { cleanName, nameKey } from './auth.ts'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -33,7 +34,6 @@ CREATE TABLE IF NOT EXISTS messages (
   likes INTEGER NOT NULL DEFAULT 0,
   comments INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS messages_new ON messages (holiday, created_at DESC);
 CREATE INDEX IF NOT EXISTS messages_top ON messages (holiday, likes DESC);
 
 CREATE TABLE IF NOT EXISTS likes (
@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS capsules (
   -- 密文
   text TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  unlock_at INTEGER NOT NULL
+  unlock_at INTEGER NOT NULL,
+  -- 收件人把它从自己这边移除的时间；封的人那边不受影响
+  removed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS capsules_from ON capsules (from_id);
 CREATE INDEX IF NOT EXISTS capsules_to ON capsules (to_id);
@@ -71,6 +73,15 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE INDEX IF NOT EXISTS comments_message ON comments (message_id);
 CREATE INDEX IF NOT EXISTS comments_capsule ON comments (capsule_id);
 
+-- user_id 不再接收 blocked_id 送的胶囊
+CREATE TABLE IF NOT EXISTS blocks (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, blocked_id)
+) WITHOUT ROWID;
+
+-- 被举报的是留言（message_id）或者留言下面的评论（comment_id），两个里只有一个有值
 CREATE TABLE IF NOT EXISTS reports (
   id INTEGER PRIMARY KEY,
   message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
@@ -81,16 +92,53 @@ CREATE TABLE IF NOT EXISTS reports (
 );
 `
 
+// 后来才加的列。老的数据库里没有，打开时补上
+const ADDED_COLUMNS = [
+  ['messages', 'pinned_at'],
+  ['messages', 'edited_at'],
+  ['comments', 'edited_at'],
+  ['capsules', 'removed_at'],
+]
+
+// 用到了上面那些列的索引要等列补齐了再建。
+// 留言墙按 id 从新到旧翻页，置顶的单独取：没有这两个索引，每打开一次都要把整面墙过一遍
+const LATE_INDEXES = `
+DROP INDEX IF EXISTS messages_new;
+CREATE INDEX IF NOT EXISTS messages_wall ON messages (holiday, id);
+CREATE INDEX IF NOT EXISTS messages_pinned ON messages (holiday, pinned_at) WHERE pinned_at IS NOT NULL;
+`
+
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
   db.exec(SCHEMA)
-  // 老的数据库是在加“置顶”和“编辑时间”之前建的，表里没有这几列：补上
-  for (const [table, column] of [['messages', 'pinned_at'], ['messages', 'edited_at'], ['comments', 'edited_at']]) {
+  for (const [table, column] of ADDED_COLUMNS) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[]
     if (!columns.some((existing) => existing.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER`)
   }
+  db.exec(LATE_INDEXES)
+  tidyNames(db)
   return db
+}
+
+/**
+ * 2026-12-28 起账号名里看不见的字符一个不留。在那之前注册的名字照新规则整理一遍，不然本人照着名字登录会对不上。
+ * 整理后和别人撞了名的（多半就是拿来冒充的），后面加上编号
+ */
+function tidyNames(db: DatabaseSync) {
+  const rows = db.prepare('SELECT id, name, name_key FROM users ORDER BY id').all() as unknown as { id: number; name: string; name_key: string }[]
+  const messy = rows.filter(({ name, name_key }) => cleanName(name) !== name || nameKey(name) !== name_key)
+  if (!messy.length) return
+  const taken = db.prepare('SELECT 1 FROM users WHERE name_key = ? AND id <> ?')
+  transaction(db, () => {
+    for (const { id, name } of messy) {
+      const clean = cleanName(name) ?? `用户${id}`
+      let next = clean
+      for (let n = 2; taken.get(nameKey(next), id); n++) next = `${clean}${n}`
+      db.prepare('UPDATE users SET name = ?, name_key = ? WHERE id = ?').run(next, nameKey(next), id)
+      if (next !== name) console.log(`账号 ${id} 的名字按新规则整理过，现在是“${next}”`)
+    }
+  })
 }
 
 /** 在一个事务里执行；中途抛错就整体回滚 */

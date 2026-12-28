@@ -6,7 +6,7 @@ import type { Capsule } from '../data/types'
 import { now } from '../lib/clock'
 import { messageOf } from '../lib/errors'
 import { beijingDate } from '../lib/format'
-import { holidayOf, type HolidayId } from '../lib/holidays'
+import { holidayOf, type Theme } from '../lib/holidays'
 import { prefersReducedMotion } from '../lib/motion'
 import { playSound } from '../lib/sound'
 import { BURST_COLORS } from '../lib/theme'
@@ -17,7 +17,7 @@ import { CapsuleArt } from './CapsuleArt'
 import { Dialog } from './ui/Dialog'
 
 /** 每种胶囊怎么拆：按钮上的字，和拆的时候屏幕下方的一句话 */
-const HOW: Record<HolidayId, { action: string; doing: string }> = {
+const HOW: Record<Theme, { action: string; doing: string }> = {
   christmas: { action: '拉开丝带', doing: '丝带松开了…' },
   newyear: { action: '揭开火漆', doing: '火漆裂开了…' },
   spring: { action: '拆开红包', doing: '红包打开了…' },
@@ -43,7 +43,8 @@ export function UnwrapDialog({
 }) {
   const titleId = useId()
   const holiday = holidayOf(capsule.holiday)
-  const how = HOW[capsule.holiday]
+  const { theme } = holiday
+  const how = HOW[theme]
   const [text, setText] = useState<string | null>(null)
   const [stage, setStage] = useState<'sealed' | 'opening' | 'letter'>('sealed')
   const art = useRef<HTMLDivElement>(null)
@@ -83,10 +84,10 @@ export function UnwrapDialog({
         return
       }
       const box = art.current!.getBoundingClientRect()
-      const burst = (count: number, power: number) => fxBurst(box.left + box.width / 2, box.top + box.height * 0.42, BURST_COLORS[capsule.holiday], count, power)
+      const burst = (count: number, power: number) => fxBurst(box.left + box.width / 2, box.top + box.height * 0.42, BURST_COLORS[theme], count, power)
       const timeline = gsap.timeline({ onComplete: () => setStage('letter') })
       timeline.to(art.current, { y: 0, rotation: 0, scale: 1.06, duration: 0.25, ease: 'power2.out' })
-      if (capsule.holiday === 'christmas') {
+      if (theme === 'christmas') {
         timeline
           // 蝴蝶结抖两下，松开，飘走
           .to(part('seal'), { rotation: 14, transformOrigin: '50% 80%', duration: 0.09, yoyo: true, repeat: 3, ease: 'sine.inOut' })
@@ -98,7 +99,7 @@ export function UnwrapDialog({
           .to(part('lid'), { x: 110, y: 130, rotation: 96, opacity: 0, duration: 0.55, ease: 'power2.in' }, '-=0.2')
       } else {
         // 火漆（或红包上的“福”）先转一圈，再裂开掉下去
-        if (capsule.holiday === 'spring') {
+        if (theme === 'spring') {
           timeline.to(part('seal'), { scaleX: -1, transformOrigin: '50% 50%', duration: 0.16, yoyo: true, repeat: 3, ease: 'sine.inOut' })
         } else {
           timeline.to(part('seal'), { scale: 1.25, transformOrigin: '50% 50%', duration: 0.16, yoyo: true, repeat: 1, ease: 'power2.out' })
@@ -114,7 +115,7 @@ export function UnwrapDialog({
       }
       timeline
         // 纸条从里面升起来，越升越大，整个胶囊退到后面去
-        .to(part('note'), { y: capsule.holiday === 'spring' ? -104 : -96, duration: 0.6, ease: 'power2.out' }, '-=0.35')
+        .to(part('note'), { y: theme === 'spring' ? -104 : -96, duration: 0.6, ease: 'power2.out' }, '-=0.35')
         .add(() => burst(26, 1.3), '-=0.15')
         .to(part('rays'), { rotation: 40, duration: 0.9, ease: 'none' }, '<')
         .to(art.current, { scale: 1.5, opacity: 0, duration: 0.45, ease: 'power2.in' }, '-=0.55')
@@ -139,7 +140,7 @@ export function UnwrapDialog({
         <article className="letter">
           <header className="letter-head">
             <span>
-              写于 {daysAgo(capsule.createdAt, now())} · {beijingDate(capsule.createdAt)}
+              写于 {daysAgo(capsule.createdAt, now())} · {beijingDate(capsule.createdAt, now())}
             </span>
             <span>{holiday.name}开封</span>
           </header>
@@ -148,7 +149,7 @@ export function UnwrapDialog({
             {capsule.to === capsule.from ? `${holiday.name}这天的我` : capsule.to}：
           </h2>
           <p className="letter-body">{text}</p>
-          <footer className="letter-foot">—— {capsule.to === capsule.from ? `${beijingDate(capsule.createdAt)}的我` : mine ? `${capsule.from}（我）` : capsule.from}</footer>
+          <footer className="letter-foot">—— {capsule.to === capsule.from ? `${beijingDate(capsule.createdAt, now())}的我` : mine ? `${capsule.from}（我）` : capsule.from}</footer>
         </article>
         <div className="mt-5 flex justify-center">
           <button ref={done} type="button" className="btn-primary" onClick={onClose}>
@@ -179,12 +180,12 @@ export function UnwrapDialog({
           aria-label={`${how.action}，拆开这个${holiday.capsule}`}
         >
           <div ref={art} className="size-60 sm:size-64">
-            <CapsuleArt holiday={capsule.holiday} className="size-full" />
+            <CapsuleArt theme={theme} className="size-full" />
           </div>
         </button>
         <p className="min-h-6 text-sm text-ink-muted" role="status">
           {stage === 'sealed'
-            ? `封于 ${beijingDate(capsule.createdAt)}，等了 ${daysSince(capsule.createdAt, now())} 天`
+            ? `封于 ${beijingDate(capsule.createdAt, now())}，等了 ${daysSince(capsule.createdAt, now())} 天`
             : stage === 'opening'
               ? how.doing
               : '正在取信…'}

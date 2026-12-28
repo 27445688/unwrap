@@ -39,5 +39,7 @@ test('timeAgo', () => {
 
 test('beijingDate 按北京时间算日期', () => {
   // UTC 12 月 1 日 20:00 = 北京 12 月 2 日 04:00
-  assert.equal(beijingDate(Date.parse('2026-12-01T20:00:00Z')), '12月2日')
+  const written = Date.parse('2026-12-01T20:00:00Z')
+  assert.equal(beijingDate(written, Date.parse('2026-12-25T00:00:00+08:00')), '12月2日')
+  assert.equal(beijingDate(written, Date.parse('2027-12-25T00:00:00+08:00')), '2026年12月2日', '去年的要带上年份')
 })

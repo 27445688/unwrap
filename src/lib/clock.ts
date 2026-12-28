@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { seasonAt, type Holiday } from './holidays'
 
 // 访客设备上的钟不可信，倒计时和开封时间一律以服务器的时间为准
 let offsetMs = 0
@@ -39,6 +40,21 @@ export function useClockSettled(): boolean {
 }
 
 export const now = () => Date.now() + offsetMs
+
+/** 现在是哪一季。和服务器对完表、或者开着页面过了春节，会变 */
+export function useSeason(): readonly Holiday[] {
+  return useSyncExternalStore(
+    (listener) => {
+      settledListeners.add(listener)
+      const timer = window.setInterval(listener, 60_000)
+      return () => {
+        settledListeners.delete(listener)
+        window.clearInterval(timer)
+      }
+    },
+    () => seasonAt(now()),
+  )
+}
 
 /** 每到整秒更新一次的当前时间 */
 export function useNow(): number {

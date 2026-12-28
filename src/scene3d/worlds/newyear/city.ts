@@ -121,8 +121,8 @@ class Blocks {
   }
 }
 
-/** 临湖大楼上的大屏幕：平时是“2027 新年快乐”，读秒时显示数字 */
-function makeScreen() {
+/** 临湖大楼上的大屏幕：平时是年份和“新年快乐”，读秒时显示数字 */
+function makeScreen(year: string) {
   const canvas = document.createElement('canvas')
   canvas.width = 512
   canvas.height = 256
@@ -150,7 +150,7 @@ function makeScreen() {
       g.fillText(digit, 256, 138)
     } else {
       g.font = font(128)
-      g.fillText('2027', 256, 100)
+      g.fillText(year, 256, 100)
       g.font = font(44)
       g.fillText('新年快乐', 256, 200)
     }
@@ -162,6 +162,8 @@ function makeScreen() {
 
 interface Shared {
   low: boolean
+  /** 大屏幕上写的年份 */
+  year: string
   rng: () => number
   dot: THREE.Texture
   /** 常亮的灯、各自明灭的灯、楼顶的红色航标灯：往里放，最后由场景一起画 */
@@ -376,10 +378,10 @@ function buildBridge({ dot, steady, beacons, uniforms }: Shared) {
 }
 
 export function buildCity(shared: Shared) {
-  const { low, rng, dot, steady, twinkle, beacons } = shared
+  const { low, year, rng, dot, steady, twinkle, beacons } = shared
   const group = new THREE.Group()
   const stone = new THREE.MeshStandardMaterial({ color: 0x1a1d2a, roughness: 0.9 })
-  const display = makeScreen()
+  const display = makeScreen(year)
 
   // ---------- 岸：河口那一段是断开的 ----------
   const gapEnd = RIVER.at + RIVER.half

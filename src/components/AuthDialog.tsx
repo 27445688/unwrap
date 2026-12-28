@@ -1,10 +1,10 @@
-import { Eye, EyeOff, X } from 'lucide-react'
-import { useId, useState } from 'react'
-import { login, register, resetPassword } from '../data/api'
+import { X } from 'lucide-react'
+import { useId, useRef, useState } from 'react'
+import { login, resetPassword } from '../data/api'
 import { messageOf } from '../lib/errors'
-import { drawKeyCard } from '../lib/keycard'
-import { finishLogin, setUser } from '../lib/session'
+import { finishLogin, setUser, signUp } from '../lib/session'
 import { Dialog } from './ui/Dialog'
+import { PasswordField } from './ui/PasswordField'
 import { Segmented } from './ui/Segmented'
 
 type Mode = 'login' | 'register' | 'reset'
@@ -22,14 +22,14 @@ export function AuthDialog() {
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
   const [code, setCode] = useState('')
-  const [visible, setVisible] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  // 注册成功后展示的钥匙卡。恢复码只有这一次机会看到
-  const [card, setCard] = useState<{ code: string; image: string } | null>(null)
+  // 注册之前浏览器要先算一会儿题。这时关掉弹层就是不注册了；
+  // 等请求发了出去，账号可能已经建好，关掉弹层也照样会亮出钥匙卡（见 session.ts 的 signUp）
+  const signingUp = useRef<AbortController | null>(null)
 
   function close() {
-    if (card && !window.confirm('钥匙卡只显示这一次。确定已经保存好了吗？')) return
+    signingUp.current?.abort()
     finishLogin()
   }
 
@@ -39,10 +39,8 @@ export function AuthDialog() {
     setError('')
     try {
       if (mode === 'register') {
-        const result = await register(name, password)
-        setUser(result.user)
-        await document.fonts.ready
-        setCard({ code: result.recoveryCode, image: drawKeyCard(result.user.name, result.recoveryCode) })
+        signingUp.current = new AbortController()
+        await signUp(name, password, signingUp.current.signal)
       } else {
         setUser(mode === 'login' ? await login(name, password) : await resetPassword(name, code, password))
         finishLogin()
@@ -52,28 +50,6 @@ export function AuthDialog() {
     } finally {
       setBusy(false)
     }
-  }
-
-  if (card) {
-    return (
-      <Dialog onClose={close} labelledBy={`${id}title`}>
-        <h2 id={`${id}title`} className="font-display text-gold-gradient text-2xl">
-          注册好了，请保存钥匙卡
-        </h2>
-        <p className="mt-2 text-sm text-ink-muted">
-          这是找回账号的唯一凭证，只显示这一次。手机上长按图片存进相册；不要发给别人。
-        </p>
-        <img src={card.image} alt={`钥匙卡，恢复码 ${card.code}`} className="mt-4 w-full rounded-2xl border border-line" />
-        <div className="mt-5 flex flex-wrap justify-end gap-3">
-          <a href={card.image} download="unwrap-钥匙卡.png" className="btn-ghost">
-            下载图片
-          </a>
-          <button type="button" data-autofocus className="btn-primary min-h-11! px-5!" onClick={() => finishLogin()}>
-            我保存好了
-          </button>
-        </div>
-      </Dialog>
-    )
   }
 
   return (
@@ -151,27 +127,7 @@ export function AuthDialog() {
         <label htmlFor={`${id}password`} className="mt-4 block text-sm text-ink-muted">
           {mode === 'reset' ? '新密码' : '密码'}
         </label>
-        <div className="relative mt-2">
-          <input
-            id={`${id}password`}
-            className="field h-12 pr-12 pl-3.5"
-            type={visible ? 'text' : 'password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-            minLength={6}
-            required
-          />
-          <button
-            type="button"
-            className="absolute inset-y-0 right-0 grid w-12 place-items-center text-ink-muted"
-            onClick={() => setVisible(!visible)}
-            aria-label={visible ? '隐藏密码' : '显示密码'}
-            aria-pressed={visible}
-          >
-            {visible ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
-          </button>
-        </div>
+        <PasswordField id={`${id}password`} value={password} onChange={setPassword} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />
         {mode !== 'login' && <p className="mt-1.5 text-xs text-ink-faint">至少 6 位。可以点右边的眼睛核对一遍，免得打错。</p>}
 
         <p role="alert" className="mt-3 min-h-5 text-sm text-tint">

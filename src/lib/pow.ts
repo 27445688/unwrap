@@ -69,10 +69,13 @@ export function leadingZeroBits(hash: Uint32Array): number {
   return bits
 }
 
-/** 解出题目的答案。每算一批就让出主线程，页面不会卡住 */
-export async function solveChallenge(salt: string, bits: number): Promise<string> {
+/** 解出题目的答案。每算一批就让出主线程，页面不会卡住；让出的时候 signal 中断了，就不往下算了 */
+export async function solveChallenge(salt: string, bits: number, signal?: AbortSignal): Promise<string> {
   for (let nonce = 0; ; nonce++) {
     if (leadingZeroBits(sha256(`${salt}:${nonce}`)) >= bits) return String(nonce)
-    if (nonce % 5000 === 4999) await new Promise((resolve) => setTimeout(resolve))
+    if (nonce % 5000 === 4999) {
+      await new Promise((resolve) => setTimeout(resolve))
+      signal?.throwIfAborted()
+    }
   }
 }

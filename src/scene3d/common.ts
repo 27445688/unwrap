@@ -157,6 +157,8 @@ export function disposeScene(scene: THREE.Scene) {
     const mesh = object as THREE.Mesh
     mesh.geometry?.dispose()
     const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []
+    // 实例化的网格、水面这样的物体自己还占着缓冲和画布，要单独释放
+    ;(object as { dispose?: () => void }).dispose?.()
     for (const material of materials) {
       Object.values(material).forEach(collect)
       const uniforms = (material as THREE.ShaderMaterial).uniforms

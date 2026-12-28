@@ -27,7 +27,7 @@ export function ActionMenu({ label, actions, className = '' }: { label: string; 
         <Ellipsis size={16} aria-hidden="true" />
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 bottom-full z-10 mb-1 w-28 rounded-2xl border border-line bg-panel p-1.5 shadow-lg">
+        <div role="menu" className="absolute right-0 bottom-full z-10 mb-1 w-max min-w-28 rounded-2xl border border-line bg-panel p-1.5 text-ink shadow-lg">
           {actions.map((action) => (
             <button
               key={action.label}

@@ -10,7 +10,7 @@ import { loadSecret } from './secrets.ts'
 //   PORT          监听端口，默认 8787
 //   HOST          监听地址，默认 127.0.0.1（前面由 Cloudflare 或反向代理接入）
 //   DATA_DIR      数据库和密钥放在哪里，默认 ./data
-//   ADMIN_NAMES   有管理权限的账号名，逗号分隔
+//   ADMIN_NAMES   有管理权限的账号名，逗号分隔。production 时这些账号不能从网页注册，要用 server/admin-account.ts 来建
 //   TRUST_PROXY   设为 1：从 CF-Connecting-IP / X-Forwarded-For 取访客 IP
 //   NODE_ENV      production 时 Cookie 只走 HTTPS
 //   FAKE_NOW      仅开发用：把服务器的“现在”定在某个时刻，如 2026-12-24T23:59:40+08:00
@@ -34,12 +34,16 @@ const blocklist = existsSync(extraWords)
   ? [...DEFAULT_BLOCKLIST, ...readFileSync(extraWords, 'utf8').split('\n').map((line) => line.trim())]
   : DEFAULT_BLOCKLIST
 
+const db = openDb(join(dataDir, 'unwrap.db'))
+const sealed = db.prepare('SELECT text FROM capsules ORDER BY id DESC LIMIT 1').get() as { text: string } | undefined
+
 const staticDir = resolve('dist')
 const app = createApp({
-  db: openDb(join(dataDir, 'unwrap.db')),
-  secret: loadSecret(join(dataDir, 'secret.key')),
+  db,
+  secret: loadSecret(join(dataDir, 'secret.key'), sealed?.text),
   now,
   admins: (process.env.ADMIN_NAMES ?? '').split(',').filter(Boolean),
+  adminSignup: !production,
   trustProxy: process.env.TRUST_PROXY === '1',
   staticDir: existsSync(staticDir) ? staticDir : undefined,
   secureCookies: production,

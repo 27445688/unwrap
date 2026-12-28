@@ -13,17 +13,9 @@ import { TITLE_MS, countdownDigit, openableCount } from '../lib/zero'
 import { fxConfetti } from '../scene/fx'
 import { sceneInput } from '../scene/input'
 
-/** 零点标题下面的两行小字 */
-const LINES: Record<HolidayId, [sub: string, date: string]> = {
-  christmas: ['MERRY CHRISTMAS', '2026 · 12 · 25'],
-  newyear: ['HAPPY NEW YEAR', '2027 · 1 · 1'],
-  spring: ['丁未羊年 · 新春大吉', '2027 · 2 · 6'],
-}
-
 /** 零点那一刻铺满屏幕的祝福语：一个字一个字落下来，停几秒，再淡出去让位给首屏 */
 function ZeroTitle({ id, openable }: { id: HolidayId; openable: number }) {
-  const holiday = holidayOf(id)
-  const [sub, date] = LINES[id]
+  const { year, dayLabel, greeting, motto } = holidayOf(id)
   const root = useRef<HTMLDivElement>(null)
   useGSAP(
     () => {
@@ -40,15 +32,15 @@ function ZeroTitle({ id, openable }: { id: HolidayId; openable: number }) {
   )
   return (
     <div ref={root} className="zero-title">
-      <p className="zero-line zero-date">{date}</p>
+      <p className="zero-line zero-date">{[year, ...dayLabel.split('/')].join(' · ')}</p>
       <p className="zero-words font-display gold-glow">
-        {[...holiday.greeting].map((char, i) => (
+        {[...greeting].map((char, i) => (
           <span key={i} className="zero-char text-gold-gradient">
             {char}
           </span>
         ))}
       </p>
-      <p className="zero-line zero-sub">{sub}</p>
+      <p className="zero-line zero-sub">{motto}</p>
       {openable > 0 && <p className="zero-line zero-note">你有 {openable} 个胶囊可以拆了</p>}
     </div>
   )
@@ -104,7 +96,7 @@ export function ZeroMoment({
     markCelebrated(holiday)
     setTitle(holidayId)
     sceneInput.celebrate()
-    fxConfetti(CONFETTI_COLORS[holidayId], holidayId === 'newyear')
+    fxConfetti(CONFETTI_COLORS[holiday.theme], holiday.theme === 'newyear')
   })
   // 零点到了，或者节日当天第一次看到这个节日
   const due = phaseOf(holiday, nowMs) === 'today' && !busy && !celebrated
