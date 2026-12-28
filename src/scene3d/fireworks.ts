@@ -66,7 +66,7 @@ export function patternSize(camera: THREE.PerspectiveCamera, distance: number, d
   return Math.min(share * viewHalf, (0.66 * viewHalf * camera.aspect) / half)
 }
 
-/** 三维的烟花：每粒火星每帧在身后留下一粒很快熄灭的光点，连起来就是拖尾 */
+/** 三维的烟花：每粒火星沿着飞过的路撒下很快熄灭的光点，连起来就是拖尾 */
 export class Fireworks3D {
   readonly sparks: Sparks
   /** 每炸开一朵调用一次，场景用它打一下闪光、放一声响。scale 是这一朵的大小 */
@@ -315,16 +315,18 @@ export class Fireworks3D {
       }
     }
     // 炸开瞬间中心的一团强光
-    this.sparks.emit(this.at.set(x, y, z), 0, 0, 0, this.white, 0.7, 5 * scale, 0.18, 0, 0)
+    this.sparks.emit(this.at.set(x, y, z), 0, 0, 0, this.white, 0.6, 3.4 * scale, 0.16, 0, 0)
     this.onBurst?.(x, y, z, color, scale)
   }
 
   update(dt: number, pointScale: number) {
     const { heads, sparks, at } = this
     this.tick++
-    // 手机上隔一帧才留一粒拖尾；粒子池快满的时候也省着用
+    // 手机上隔一帧才撒一次；粒子池快满的时候也省着用
     const every = (this.low ? 2 : 1) + (sparks.load > 0.7 ? 1 : 0)
     const emit = dt > 0 && this.tick % every === 0
+    // 两次之间飞出去多远，中间就补几粒：不然飞得快的、帧率低的时候，拖尾是一串断开的点
+    const most = sparks.load > 0.7 ? 1 : sparks.load > 0.4 ? 2 : 4
     for (let i = heads.length - 1; i >= 0; i--) {
       const h = heads[i]
       h.life += dt
@@ -355,18 +357,28 @@ export class Fireworks3D {
       let alpha = p < 0.55 ? 1 : (1 - p) / 0.45
       if (h.flicker === 2) alpha *= Math.random() < 0.3 ? 1 : 0.04
       else if (h.flicker === 1 && p > 0.35) alpha *= 0.3 + Math.random() * 0.7
-      sparks.emit(
-        at.set(h.x, h.y, h.z),
-        (Math.random() - 0.5) * 0.6,
-        (Math.random() - 0.5) * 0.6,
-        (Math.random() - 0.5) * 0.6,
-        h.color,
-        alpha,
-        h.size,
-        h.trail,
-        1.2,
-        1,
-      )
+      const span = Math.min(dt * every, h.life)
+      const gap = Math.hypot(h.vx, h.vy, h.vz) * span
+      // 升空的弹体飞得最快、数量又少，再忙也给它补满
+      const count = Math.min(h.shell ? 5 : most, Math.max(1, Math.ceil(gap / (h.size * 0.85))))
+      // 光点是叠加发亮的：补得越密，每一粒就要越淡，不然整朵花会亮成一团白
+      const share = alpha / Math.sqrt(count)
+      for (let k = 0; k < count; k++) {
+        // 补在身后的那几粒是早先留下的，也早一点熄灭
+        const ago = (k / count) * span
+        sparks.emit(
+          at.set(h.x - h.vx * ago, h.y - h.vy * ago, h.z - h.vz * ago),
+          (Math.random() - 0.5) * 0.6,
+          (Math.random() - 0.5) * 0.6,
+          (Math.random() - 0.5) * 0.6,
+          h.color,
+          share,
+          h.size,
+          Math.max(0.02, h.trail - ago),
+          1.2,
+          1,
+        )
+      }
     }
     sparks.update(dt, pointScale)
   }

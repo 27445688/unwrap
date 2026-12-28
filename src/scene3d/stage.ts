@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { now } from '../lib/clock'
 import type { Holiday, HolidayId, Theme } from '../lib/holidays'
 import type { SceneInput } from '../scene/input'
+import { UNREFLECTED } from './common'
 import { WORLD_LOADERS } from './loaders'
 import { Pace, QUALITY } from './pace'
 
@@ -109,6 +110,20 @@ export interface WorldEnv {
   year: number
 }
 
+/**
+ * 夜空是一大片极暗的渐变，而屏幕上每种颜色只有 256 级，会显出一圈圈的色带。
+ * 最后输出时给每个像素加上不到一级的抖动，把色带的边界打散
+ */
+function dithered(pass: OutputPass): OutputPass {
+  const { material } = pass
+  material.fragmentShader = material.fragmentShader.replace(
+    /\}\s*$/,
+    `  gl_FragColor.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    }`,
+  )
+  return pass
+}
+
 const FADE_MS = 420
 /** 松手后惯性最快转多快（弧度每秒）。不设上限的话，快速一甩能转好几圈 */
 const MAX_SPIN = 2.2
@@ -187,7 +202,7 @@ export class Stage3D implements SceneInput {
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.8, 0.6, 0.9)
     this.composer.addPass(this.renderPass)
     this.composer.addPass(this.bloomPass)
-    this.composer.addPass(new OutputPass())
+    this.composer.addPass(dithered(new OutputPass()))
 
     this.observer = new ResizeObserver(() => {
       this.stale = true
@@ -197,6 +212,8 @@ export class Stage3D implements SceneInput {
     window.addEventListener('pointermove', this.onPointerMove, { passive: true })
     document.addEventListener('visibilitychange', this.onVisibility)
     canvas.addEventListener('webglcontextlost', this.onSlow)
+    this.camera.layers.enable(UNREFLECTED)
+    this.raycaster.layers.enable(UNREFLECTED)
     canvas.style.opacity = '0'
     canvas.style.transition = `opacity ${FADE_MS}ms ease`
     // 开发时在控制台和自动化截图里用：__stage.turn = 1.57 把镜头转到指定角度

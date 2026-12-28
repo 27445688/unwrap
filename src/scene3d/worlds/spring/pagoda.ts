@@ -1,9 +1,10 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { TAU, polar, type GlowSpot } from '../../common'
+import { TAU, polar } from '../../common'
 import { stoneTexture } from '../../textures'
 import { GROUND, TERRACE } from './layout'
-import { ROOF_PROFILE, roofGeometry } from './roofs'
+import { RIDGES, ROOF_PROFILE, roofGeometry, tileMaterial } from './roofs'
+import { LANTERN, type Shared } from './shared'
 
 function blank(w: number, h: number) {
   const canvas = document.createElement('canvas')
@@ -116,27 +117,6 @@ export function bayMaterial(repeat: number): THREE.MeshStandardMaterial {
   })
 }
 
-/** 筒瓦屋面：一垄一垄的瓦，檐口一排金色的瓦当。repeat 是绕一圈有多少垄 */
-export function tileMaterial(repeat: number): THREE.MeshStandardMaterial {
-  const { canvas, g } = blank(64, 128)
-  g.fillStyle = '#1a2226'
-  g.fillRect(0, 0, 64, 128)
-  const ridge = g.createLinearGradient(14, 0, 50, 0)
-  ridge.addColorStop(0, '#1a2226')
-  ridge.addColorStop(0.5, '#4d5f66')
-  ridge.addColorStop(1, '#1a2226')
-  g.fillStyle = ridge
-  g.fillRect(14, 0, 36, 128)
-  g.fillStyle = 'rgba(0, 0, 0, 0.35)'
-  for (let y = 0; y < 128; y += 16) g.fillRect(0, y, 64, 2)
-  // 贴图最上面一行对应檐口
-  g.fillStyle = '#d9a94a'
-  g.beginPath()
-  g.arc(32, 7, 7, 0, TAU)
-  g.fill()
-  return new THREE.MeshStandardMaterial({ map: textureOf(canvas, repeat), roughness: 0.55, metalness: 0.15, emissive: 0x0a0d0e })
-}
-
 /** 屋檐的底面：被灯光映成橙红的一根根椽子 */
 function rafterMaterial(repeat: number): THREE.MeshBasicMaterial {
   const { canvas, g } = blank(32, 8)
@@ -209,7 +189,7 @@ const PITCH = 4.25
  * 楼阁式的八角塔：石台、五层带平座栏杆的塔身、层层翘角的瓦檐、鎏金的塔刹。
  * 檐口和屋脊上有灯带，檐角挂着灯笼。原点在湖心，有一个面正对 +z。
  */
-export function buildPagoda(steady: GlowSpot[]) {
+export function buildPagoda({ steady, lanterns }: Shared) {
   const group = new THREE.Group()
   const base = GROUND + TERRACE
   const walls: THREE.BufferGeometry[] = []
@@ -250,7 +230,7 @@ export function buildPagoda(steady: GlowSpot[]) {
       // 檐口的灯带，和檐角的灯笼
       const tip = polar(a, 1.16 * reach, roofY + 0.13 * rise + 0.06)
       trim.push(tip, polar(a + TAU / 8, 1.16 * reach, tip.y))
-      steady.push({ p: tip.clone().setY(tip.y - 0.75), color: 0xff3a22, size: 1.5 })
+      lanterns.push({ p: tip.clone().setY(tip.y - 0.85), color: LANTERN, size: 1.5 })
       if (i === 1) eaveTips.push(tip)
     }
     y += PITCH
@@ -259,7 +239,7 @@ export function buildPagoda(steady: GlowSpot[]) {
   const bays = bayMaterial(8)
   group.add(new THREE.Mesh(mergeGeometries(walls), bays))
   const eaves = mergeGeometries(roofs)
-  group.add(new THREE.Mesh(eaves, tileMaterial(80)), new THREE.Mesh(eaves, rafterMaterial(96)))
+  group.add(new THREE.Mesh(eaves, tileMaterial(true, 80 / RIDGES)), new THREE.Mesh(eaves, rafterMaterial(96)))
   group.add(new THREE.Mesh(mergeGeometries(corbels), corbelMaterial(40)))
   group.add(new THREE.Mesh(mergeGeometries(rails), railMaterial(0xc0301e, 24)))
   group.add(new THREE.Mesh(mergeGeometries(decks), new THREE.MeshStandardMaterial({ color: 0x4a1810, roughness: 0.8 })))

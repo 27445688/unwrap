@@ -1,8 +1,10 @@
 import * as THREE from 'three'
-import { TAU, polar, type GlowSpot, type Sparks } from '../../common'
-import { makeCrowd } from '../../props'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { TAU, polar, type Sparks } from '../../common'
+import { makeCrowd, type Person } from '../../props'
 import { pavingTexture } from '../../textures'
 import { GROUND, ISLAND } from './layout'
+import { LANTERN, type Shared } from './shared'
 
 /** 舞龙绕塔跑的那一圈，人群要让开 */
 const TRACK: [inner: number, outer: number] = [15.9, 19.4]
@@ -14,7 +16,7 @@ const STRING = 5.4
  * 塔脚下的岛：铺着石板的地面、一圈挂灯笼的柱子、从塔檐拉下来的灯笼串、
  * 开着花的梅树、看舞龙的人群，和两挂可以点的鞭炮。
  */
-export function buildIsland(low: boolean, rng: () => number, steady: GlowSpot[], twinkle: GlowSpot[], eaveTips: THREE.Vector3[]) {
+export function buildIsland({ low, rng, dot, steady, twinkle, lanterns, uniforms }: Shared, eaveTips: THREE.Vector3[]) {
   const group = new THREE.Group()
   const Y = GROUND
   const stone = new THREE.MeshStandardMaterial({ color: 0x3e3632, roughness: 0.9 })
@@ -35,14 +37,20 @@ export function buildIsland(low: boolean, rng: () => number, steady: GlowSpot[],
 
   // ---------- 岛边一圈灯笼柱 ----------
   const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.1, 0.13, 3.6, 6), wood, 16)
-  const lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.42, 12, 8).scale(1, 0.85, 1), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 0.26, 0.1) }), 16)
+  // 灯笼照在石板地上的一圈圈暖光，正中一大片是塔上的灯照下来的
+  const pools: THREE.BufferGeometry[] = [new THREE.PlaneGeometry(58, 58).rotateX(-Math.PI / 2).translate(0, Y + 0.04, 0)]
   for (let k = 0; k < 16; k++) {
     const p = polar(((k + 0.5) / 16) * TAU, ISLAND - 1.2, Y)
     posts.setMatrixAt(k, matrix.makeTranslation(p.x, Y + 1.8, p.z))
-    lamps.setMatrixAt(k, matrix.makeTranslation(p.x, Y + 3.5, p.z))
-    steady.push({ p: p.clone().setY(Y + 3.5), color: 0xff3a22, size: 2.4 })
+    lanterns.push({ p: p.clone().setY(Y + 3.7), color: LANTERN, size: 2.1 })
+    pools.push(new THREE.PlaneGeometry(9, 9).rotateX(-Math.PI / 2).translate(p.x, Y + 0.05, p.z))
   }
-  group.add(posts, lamps)
+  const light = new THREE.Mesh(
+    mergeGeometries(pools),
+    new THREE.MeshBasicMaterial({ map: dot, color: new THREE.Color(0.42, 0.13, 0.055), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }),
+  )
+  light.renderOrder = 1
+  group.add(posts, light)
 
   // ---------- 从塔檐拉到岛边的灯笼串 ----------
   const masts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.1, 0.14, 5.6, 6), wood, eaveTips.length)
@@ -54,7 +62,7 @@ export function buildIsland(low: boolean, rng: () => number, steady: GlowSpot[],
       const u = i / 10
       const p = tip.clone().lerp(end, u)
       p.y -= Math.sin(u * Math.PI) * 1.5 + 0.5
-      steady.push({ p, color: 0xff3a22, size: 1.3 })
+      lanterns.push({ p, color: LANTERN, size: 1.25 })
     }
   })
   group.add(masts)
@@ -69,7 +77,7 @@ export function buildIsland(low: boolean, rng: () => number, steady: GlowSpot[],
         const at = from.clone().addScaledVector(dir, s).add(new THREE.Vector3(rng() - 0.5, rng() - 0.5, rng() - 0.5).multiplyScalar(0.5))
         steady.push({ p: at, color: rng() < 0.75 ? 0xff5a7a : 0xffd0d8, size: 0.42 })
       }
-      if (depth === 0 && rng() < 0.3) twinkle.push({ p: to.clone().setY(to.y - 0.3), color: 0xff3a22, size: 1 })
+      if (depth === 0 && rng() < 0.3) lanterns.push({ p: to.clone().setY(to.y - 0.3), color: LANTERN, size: 0.8 })
     }
     if (depth === 0) return
     for (let k = 0; k < 3; k++) {
@@ -83,22 +91,24 @@ export function buildIsland(low: boolean, rng: () => number, steady: GlowSpot[],
   group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(twigs), new THREE.LineBasicMaterial({ color: 0x4a2a20 })))
 
   // ---------- 看舞龙的人群：让开龙跑的那一圈 ----------
-  const people: { at: THREE.Vector3; tall: number }[] = []
+  const people: Person[] = []
   while (people.length < (low ? 70 : 170)) {
     const r = Math.sqrt(THREE.MathUtils.lerp(14.2 ** 2, (ISLAND - 1.6) ** 2, rng()))
     if (r > TRACK[0] && r < TRACK[1]) continue
     const at = polar(rng() * TAU, r, Y)
     const tall = 0.88 + rng() * 0.22
     if (people.length % 6 === 0) twinkle.push({ p: at.clone().setY(Y + 1.95 * tall), color: 0xffe9c8, size: 0.5 })
-    people.push({ at, tall })
+    // 都朝着舞龙的那一圈看
+    people.push({ at, tall, facing: Math.atan2(at.x, at.z) + (r > TRACK[0] ? Math.PI : 0) + (rng() - 0.5) * 1.4 })
   }
-  group.add(makeCrowd(people, rng))
+  const crowd = makeCrowd(people, rng, uniforms.uTime, new THREE.Color(1.5, 0.62, 0.3))
+  group.add(crowd.group)
 
   // ---------- 两挂鞭炮：挂在杆子上，点一下就炸 ----------
   const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.12, 7.6, 6), wood, 2)
   const crackers = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.11, 0.11, 0.42, 6),
-    new THREE.MeshStandardMaterial({ color: 0xd42414, roughness: 0.6, emissive: 0x5a0c06 }),
+    new THREE.MeshStandardMaterial({ color: 0xd42414, roughness: 0.6, emissive: 0xa01a0a }),
     PAIRS * 4,
   )
   const hits: THREE.Mesh[] = []
@@ -137,6 +147,8 @@ export function buildIsland(low: boolean, rng: () => number, steady: GlowSpot[],
   const fire = new THREE.Color(2.2, 1.2, 0.4)
   return {
     group,
+    /** 人群有多起劲（0 到 1）：零点一到举手欢呼 */
+    cheer: crowd.cheer,
     crackers: {
       hits,
       /** 点着第 n 挂。正在炸或者刚炸完的点不着 */

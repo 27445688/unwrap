@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { now } from '../../../lib/clock'
 import { seeded } from '../../../scene/util'
-import { TAU, polar, type GlowSpot } from '../../common'
+import { TAU, polar, stick, tinted, type GlowSpot } from '../../common'
 import { GROUND } from './layout'
 
 /** 贴图上每个世界单位画多少像素 */
@@ -38,9 +38,9 @@ function arch(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: n
 
 /**
  * 一面石墙：错缝砌的方石，两侧是隅石，墙上开着拱窗。
- * 返回两张图：底色，和只画了亮窗的自发光图（窗的位置一致）。
+ * 返回两张图：底色，和自发光图：亮着的窗，加上灯照在石头上的光（从墙脚往上打的，和 lamps 里壁灯照出来的）。
  */
-function wallTextures(w: number, h: number, openings: Opening[], seed: number, course = 16) {
+function wallTextures(w: number, h: number, openings: Opening[], seed: number, course = 16, lamps: [x: number, y: number, reach: number][] = []) {
   const W = w * PX
   const H = h * PX
   const rng = seeded(seed)
@@ -68,8 +68,27 @@ function wallTextures(w: number, h: number, openings: Opening[], seed: number, c
     g.fillRect(1, y + 1, quoin, course - 2)
     g.fillRect(W - quoin - 1, y + 1, quoin, course - 2)
   }
+  // 灯光照着的石头：先把石墙抄一份，再按光的浓淡抠出来，石缝就都还在
+  const wash = blank(W, H)
+  const rise = wash.g.createLinearGradient(0, H, 0, H * 0.35)
+  rise.addColorStop(0, 'rgba(255, 190, 110, 0.42)')
+  rise.addColorStop(1, 'rgba(255, 170, 90, 0)')
+  wash.g.fillStyle = rise
+  wash.g.fillRect(0, 0, W, H)
+  for (const [x, y, reach] of lamps) {
+    const pool = wash.g.createRadialGradient(x * PX, H - y * PX, 0, x * PX, H - y * PX, reach * PX)
+    pool.addColorStop(0, 'rgba(255, 205, 135, 0.75)')
+    pool.addColorStop(0.4, 'rgba(255, 180, 100, 0.34)')
+    pool.addColorStop(1, 'rgba(255, 160, 80, 0)')
+    wash.g.fillStyle = pool
+    wash.g.fillRect(0, 0, W, H)
+  }
   lit.g.fillStyle = '#000'
   lit.g.fillRect(0, 0, W, H)
+  lit.g.drawImage(wash.canvas, 0, 0)
+  lit.g.globalCompositeOperation = 'multiply'
+  lit.g.drawImage(canvas, 0, 0)
+  lit.g.globalCompositeOperation = 'source-over'
   for (const o of openings) {
     const x = o.x * PX
     const ow = o.w * PX
@@ -107,6 +126,53 @@ function wallTextures(w: number, h: number, openings: Opening[], seed: number, c
   glow.colorSpace = THREE.SRGBColorSpace
   glow.anisotropy = 4
   return new THREE.MeshStandardMaterial({ map, emissiveMap: glow, emissive: 0xffffff, emissiveIntensity: 1.15, roughness: 0.86 })
+}
+
+/** 尖顶的石板瓦：一排压一排，瓦缝里落着雪。返回底色，和被檐口的灯从下往上照亮的样子 */
+function slateMaterial(): THREE.MeshStandardMaterial {
+  const { canvas, g } = blank(256, 512)
+  const rng = seeded(91)
+  g.fillStyle = '#141a24'
+  g.fillRect(0, 0, 256, 512)
+  const rows = 26
+  const h = 512 / rows
+  for (let row = 0; row < rows; row++) {
+    for (let k = -1; k < 9; k++) {
+      const x = k * 32 + (row % 2 ? 16 : 0)
+      const tone = 74 + rng() * 44
+      g.fillStyle = `rgb(${tone * 0.82}, ${tone * 0.95}, ${tone * 1.14})`
+      g.beginPath()
+      g.moveTo(x + 1, row * h)
+      g.lineTo(x + 31, row * h)
+      g.lineTo(x + 31, row * h + h - 6)
+      g.lineTo(x + 16, row * h + h - 1)
+      g.lineTo(x + 1, row * h + h - 6)
+      g.closePath()
+      g.fill()
+      if (rng() < 0.55) {
+        g.fillStyle = `rgba(226, 236, 250, ${0.25 + rng() * 0.45})`
+        g.fillRect(x + 2 + rng() * 8, row * h, 10 + rng() * 14, 2 + rng() * 3.5)
+      }
+    }
+  }
+  const glow = blank(256, 512)
+  const rise = glow.g.createLinearGradient(0, 512, 0, 60)
+  rise.addColorStop(0, '#ffcf92')
+  rise.addColorStop(0.35, '#8a6648')
+  rise.addColorStop(1, '#1c1a28')
+  glow.g.fillStyle = rise
+  glow.g.fillRect(0, 0, 256, 512)
+  glow.g.globalCompositeOperation = 'multiply'
+  glow.g.drawImage(canvas, 0, 0)
+  const [map, light] = [canvas, glow.canvas].map((source) => {
+    const texture = new THREE.CanvasTexture(source)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.wrapS = THREE.RepeatWrapping
+    texture.repeat.x = 8
+    texture.anisotropy = 4
+    return texture
+  })
+  return new THREE.MeshStandardMaterial({ map, emissiveMap: light, emissive: 0xffffff, emissiveIntensity: 1.5, roughness: 0.6 })
 }
 
 /** 钟面：奶白的底，罗马数字脚朝圆心 */
@@ -239,6 +305,12 @@ export function buildTower(year: string, spots: GlowSpot[], beacons: GlowSpot[])
       ],
       1,
       24,
+      // 拱门两侧的壁灯
+      [
+        [4.3, 5.4, 4],
+        [9.7, 5.4, 4],
+        [7, 7.6, 4.4],
+      ],
     ),
   )
   slab(15.2, 0.6, BASE + 10.4)
@@ -276,11 +348,27 @@ export function buildTower(year: string, spots: GlowSpot[], beacons: GlowSpot[])
       spots.push({ p: new THREE.Vector3(x * 1.06, Y + BELFRY - 1.3, z * 1.06), color: 0xffd9a0, size: 1.3 })
     }
   }
-  group.add(new THREE.Mesh(mergeGeometries(slate), new THREE.MeshStandardMaterial({ color: 0x2a3446, roughness: 0.5, metalness: 0.35 })))
-  // 屋脊上的灯带
-  const ridge: THREE.Vector3[] = []
-  for (const x of [-4.8, 4.8]) for (const z of [-4.8, 4.8]) ridge.push(new THREE.Vector3(x, Y + ROOF, z), new THREE.Vector3(0, Y + ROOF + 9, 0))
-  group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ridge), new THREE.LineBasicMaterial({ color: new THREE.Color(2.2, 1.6, 0.7) })))
+  group.add(new THREE.Mesh(mergeGeometries(slate), slateMaterial()))
+  // 描金的屋脊和檐口，四面坡上各开一扇亮着灯的老虎窗
+  const gilt = new THREE.Color(1.15, 0.72, 0.26)
+  const trim: THREE.BufferGeometry[] = []
+  const apex = new THREE.Vector3(0, Y + ROOF + 9, 0)
+  for (let k = 0; k < 4; k++) {
+    const a = polar(Math.PI / 4 + (k / 4) * TAU, 4.85 * Math.SQRT2, Y + ROOF + 0.05)
+    const b = polar(Math.PI / 4 + ((k + 1) / 4) * TAU, 4.85 * Math.SQRT2, Y + ROOF + 0.05)
+    trim.push(tinted(stick(a, apex, 0.12, 0.05, 5), gilt), tinted(stick(a, b, 0.12, 0.12, 5), gilt))
+    const turn = (k / 4) * TAU
+    const put = (geometry: THREE.BufferGeometry, color: THREE.Color, y: number, out: number) => {
+      const at = polar(turn, out, Y + ROOF + y)
+      trim.push(tinted(geometry.rotateY(turn).translate(at.x, at.y, at.z), color))
+    }
+    put(new THREE.BoxGeometry(1.7, 1.7, 1.6), new THREE.Color(0.42, 0.33, 0.22), 2.1, 3.35)
+    put(new THREE.CylinderGeometry(0.01, 1.32, 1.1, 4, 1).rotateY(Math.PI / 4), new THREE.Color(0.16, 0.17, 0.22), 3.5, 3.35)
+    put(new THREE.PlaneGeometry(0.9, 1.1), new THREE.Color(1.5, 0.92, 0.42), 2.05, 4.17)
+    put(new THREE.BoxGeometry(0.09, 1.1, 0.04), new THREE.Color(0.1, 0.07, 0.04), 2.05, 4.19)
+    put(new THREE.BoxGeometry(0.9, 0.09, 0.04), new THREE.Color(0.1, 0.07, 0.04), 2.15, 4.19)
+  }
+  group.add(new THREE.Mesh(mergeGeometries(trim), new THREE.MeshBasicMaterial({ vertexColors: true })))
 
   // 四面钟：钟面、铜圈，尖顶上的金球和旗杆
   const dials: THREE.BufferGeometry[] = []

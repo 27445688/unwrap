@@ -157,8 +157,14 @@
      金色渐变字不能用：阴影会透过镂空的字形把它压暗 */
   .hero-note {
     text-shadow:
-      0 1px 10px rgb(0 0 0 / 0.6),
-      0 0 2px rgb(0 0 0 / 0.5);
+      0 0 18px rgb(0 0 0 / 0.95),
+      0 1px 8px rgb(0 0 0 / 0.9),
+      0 0 3px rgb(0 0 0 / 0.85);
+  }
+
+  /* 主按钮下面那一行正好压在城市的灯火上，光有字的阴影不够，再垫一团淡淡的暗影 */
+  a.hero-note {
+    background: radial-gradient(closest-side, rgb(0 0 0 / 0.5), transparent);
   }
 
   /* 零点的倒数和祝福语占着屏幕的时候，首屏原有的文字先让开 */

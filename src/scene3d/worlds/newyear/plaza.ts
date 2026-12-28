@@ -1,9 +1,10 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { TAU, dotMatrix, polar, type GlowSpot } from '../../common'
-import { makeCrowd } from '../../props'
+import { makeCrowd, type Person } from '../../props'
 import { pavingTexture } from '../../textures'
 import { GROUND, ISLAND, SIGNS, apart } from './layout'
+import type { Shared } from './shared'
 import { EAVE_Y } from './tower'
 
 /**
@@ -11,7 +12,7 @@ import { EAVE_Y } from './tower'
  * 从钟楼拉下来的彩灯、看烟花的人群，和四盏把钟楼照亮的射灯。
  * steady 里的灯常亮，twinkle 里的灯各自明灭，signs 是灯牌上拼出年份的灯泡（零点前暗着，零点一到亮起来）。
  */
-export function buildPlaza(low: boolean, year: string, rng: () => number, dot: THREE.Texture, steady: GlowSpot[], twinkle: GlowSpot[], signs: GlowSpot[]): THREE.Group {
+export function buildPlaza({ low, year, rng, dot, steady, twinkle, uniforms }: Shared, signs: GlowSpot[]) {
   const group = new THREE.Group()
   const Y = GROUND
   const stone = new THREE.MeshStandardMaterial({ color: 0x4a4852, roughness: 0.9 })
@@ -121,7 +122,7 @@ export function buildPlaza(low: boolean, year: string, rng: () => number, dot: T
   group.add(masts)
 
   // ---------- 人群 ----------
-  const people: { at: THREE.Vector3; tall: number }[] = []
+  const people: Person[] = []
   while (people.length < (low ? 150 : 380)) {
     const angle = rng() * TAU
     const r = Math.sqrt(THREE.MathUtils.lerp(10.8 ** 2, 23 ** 2, rng()))
@@ -134,7 +135,8 @@ export function buildPlaza(low: boolean, year: string, rng: () => number, dot: T
     else if (people.length % 9 === 0) twinkle.push({ p: at.clone().setY(Y + 2.1 * tall), color: [0xff5ab0, 0x5affc0, 0xffd24a][people.length % 3], size: 0.55 })
     people.push({ at, tall })
   }
-  group.add(makeCrowd(people, rng))
+  const crowd = makeCrowd(people, rng, uniforms.uTime, new THREE.Color(0.75, 0.55, 0.32))
+  group.add(crowd.group)
 
   // ---------- 把钟楼照亮的射灯 ----------
   for (let k = 0; k < 4; k++) {
@@ -145,5 +147,9 @@ export function buildPlaza(low: boolean, year: string, rng: () => number, dot: T
     group.add(spot, spot.target)
     steady.push({ p: spot.position.clone(), color: 0xfff1d8, size: 2 })
   }
-  return group
+  return {
+    group,
+    /** 人群有多起劲（0 到 1）：零点一到举手欢呼 */
+    cheer: crowd.cheer,
+  }
 }

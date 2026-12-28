@@ -143,40 +143,97 @@ export function clumpTexture(): THREE.Texture {
   return texture(canvas)
 }
 
-/** 远处树林用的一棵挂雪的松树 */
+/** 松树贴图上并排画了几种树 */
+export const PINE_KINDS = 4
+
+/**
+ * 远处树林用的挂雪的松树：四种胖瘦、疏密不同的，横着排在一张图里。
+ * 一层层的枝条朝四面伸出去（这里只画朝着人的半圈），长短不齐、梢头下垂，雪一团一团地压在枝上
+ */
 export function pineTexture(): THREE.Texture {
-  const { canvas, g } = make(256, 512)
+  const W = 256
+  const H = 512
+  const { canvas, g } = make(W * PINE_KINDS, H)
   const rng = seeded(5)
-  const cx = 128
   g.lineCap = 'round'
-  g.fillStyle = '#17100a'
-  g.fillRect(cx - 4, 440, 8, 72)
-  const tiers = 15
-  for (let i = tiers - 1; i >= 0; i--) {
-    const t = i / (tiers - 1)
-    const y = 26 + t * 428
-    const half = 12 + t * 102
-    const drop = 26 + t * 28
-    for (let k = -half; k <= half; k += 2.2) {
-      const u = k / half
-      g.strokeStyle = `hsl(${150 + rng() * 14}, ${30 + rng() * 14}%, ${7 + rng() * 9}%)`
-      g.lineWidth = 3.4
-      g.beginPath()
-      g.moveTo(cx + k * 0.25, y - 4)
-      g.quadraticCurveTo(cx + k * 0.7, y + 2, cx + k, y + drop * (0.35 + 0.65 * u * u) + rng() * 6)
-      g.stroke()
+  g.lineJoin = 'round'
+  /** 宽窄、枝条多密、梢头垂多少、雪有多厚 */
+  const kinds: [wide: number, tiers: number, droop: number, snow: number][] = [
+    [104, 21, 0.42, 0.85],
+    [82, 24, 0.55, 0.62],
+    [112, 18, 0.34, 1],
+    [70, 26, 0.62, 0.74],
+  ]
+  kinds.forEach(([wide, tiers, droop, snow], kind) => {
+    const cx = kind * W + W / 2
+    const top = 14 + rng() * 14
+    const foot = H - 44
+    g.fillStyle = '#140d08'
+    g.fillRect(cx - 4, foot - 20, 8, 64)
+    // 从最下面一层往上画，上面的枝条压着下面的
+    for (let i = tiers; i >= 0; i--) {
+      const t = i / tiers
+      const y = top + Math.pow(t, 0.92) * (foot - top) + (rng() - 0.5) * 7
+      const reach = 7 + Math.pow(t, 0.86) * wide * (0.82 + rng() * 0.3)
+      const count = 5 + Math.round(t * 9)
+      // 朝两侧伸的先画，朝着人伸的后画，压在上面
+      const branches = Array.from({ length: count }, (_, k) => ((k + 0.5 + (rng() - 0.5) * 0.7) / count) * Math.PI).sort((p, q) => Math.sin(p) - Math.sin(q))
+      for (const a of branches) {
+        const side = Math.cos(a)
+        const toward = Math.sin(a)
+        const length = reach * (0.78 + rng() * 0.34)
+        const tipX = cx + side * length
+        const tipY = y + length * droop * (0.42 + 0.62 * toward) + rng() * 5
+        const midX = cx + side * length * 0.55
+        const midY = y + length * droop * 0.1
+        const at = (u: number): [number, number] => [
+          (1 - u) * (1 - u) * cx + 2 * u * (1 - u) * midX + u * u * tipX,
+          (1 - u) * (1 - u) * (y - 3) + 2 * u * (1 - u) * midY + u * u * tipY,
+        ]
+        // 针叶：一簇簇往外往下垂。分深中浅三种颜色，每种一笔画完
+        const steps = 5 + Math.round(length / 7)
+        for (let shade = 0; shade < 3; shade++) {
+          g.strokeStyle = `hsl(${152 + rng() * 22}, ${26 + rng() * 16}%, ${5 + shade * 2.6 + toward * 5}%)`
+          g.lineWidth = 3.8 - shade * 0.6
+          g.beginPath()
+          for (let s = 1; s <= steps; s++) {
+            const [px, py] = at((s - rng() * 0.8) / steps)
+            const fringe = 7 + 9 * (1 - (s / steps) * 0.5)
+            g.moveTo(px, py)
+            g.lineTo(px + side * fringe * 0.55 + (rng() - 0.5) * 9, py + fringe * (0.5 + rng() * 0.6))
+          }
+          g.stroke()
+        }
+        // 雪：先是蓝灰的背光面，再盖上亮的一层，中间断断续续
+        if (rng() > snow + 0.12) continue
+        const from = 0.12 + rng() * 0.3
+        const to = 0.72 + rng() * 0.28
+        for (const [color, lift, thick] of [
+          ['rgba(112, 142, 186, 0.95)', 0, 1],
+          [`rgba(${214 + rng() * 26}, ${226 + rng() * 18}, 248, 0.96)`, -2.2, 0.62],
+        ] as const) {
+          g.strokeStyle = color
+          for (let u = from; u < to; u += 0.12) {
+            if (rng() < 0.16) continue
+            const [ax, ay] = at(u)
+            const [bx, by] = at(Math.min(1, u + 0.13))
+            g.lineWidth = (3.4 + 5.6 * snow * (1 - Math.abs(u - 0.55))) * thick * (0.75 + rng() * 0.5)
+            g.beginPath()
+            g.moveTo(ax, ay - 3 + lift)
+            g.lineTo(bx, by - 3 + lift)
+            g.stroke()
+          }
+        }
+      }
     }
-    for (let k = -half; k <= half; k += 3.4) {
-      if (rng() < 0.25) continue
-      const u = k / half
-      g.strokeStyle = `rgba(226, 238, 250, ${0.55 + rng() * 0.4})`
-      g.lineWidth = 3 + rng() * 3
-      g.beginPath()
-      g.moveTo(cx + k * 0.3, y - 6)
-      g.quadraticCurveTo(cx + k * 0.66, y - 3, cx + k * 0.86, y + drop * (0.3 + 0.5 * u * u) - 5)
-      g.stroke()
-    }
-  }
+    // 树尖上的一小撮雪
+    g.strokeStyle = 'rgba(226, 236, 250, 0.95)'
+    g.lineWidth = 5
+    g.beginPath()
+    g.moveTo(cx, top - 6)
+    g.lineTo(cx, top + 7)
+    g.stroke()
+  })
   return texture(canvas)
 }
 
@@ -254,19 +311,38 @@ export function moonTexture(): THREE.Texture {
   g.beginPath()
   g.arc(128, 128, 120, 0, TAU)
   g.fill()
-  g.fillStyle = 'rgba(110, 118, 128, 0.16)'
-  const maria: [number, number, number][] = [
-    [92, 150, 30],
-    [158, 96, 22],
-    [146, 172, 16],
-    [86, 92, 15],
-    [176, 138, 12],
+  // 月海：几片边缘柔和的暗斑，和星星点点的环形山
+  g.save()
+  g.clip()
+  const rng = seeded(33)
+  const maria: [number, number, number, number][] = [
+    [88, 96, 34, 0.3],
+    [118, 80, 26, 0.24],
+    [84, 146, 36, 0.32],
+    [122, 122, 24, 0.2],
+    [160, 98, 24, 0.3],
+    [180, 128, 18, 0.26],
+    [148, 164, 20, 0.18],
   ]
-  for (const [x, y, r] of maria) {
-    g.beginPath()
-    g.arc(x, y, r, 0, TAU)
-    g.fill()
+  for (const [x, y, r, alpha] of maria) {
+    const patch = g.createRadialGradient(x, y, r * 0.2, x, y, r)
+    patch.addColorStop(0, `rgba(104, 112, 126, ${alpha})`)
+    patch.addColorStop(0.7, `rgba(110, 118, 130, ${alpha * 0.7})`)
+    patch.addColorStop(1, 'rgba(116, 124, 134, 0)')
+    g.fillStyle = patch
+    g.fillRect(x - r, y - r, r * 2, r * 2)
   }
+  for (let k = 0; k < 46; k++) {
+    const a = rng() * TAU
+    const d = Math.sqrt(rng()) * 112
+    const r = 1.5 + rng() * rng() * 7
+    g.strokeStyle = `rgba(${rng() < 0.5 ? '255, 254, 244' : '128, 132, 138'}, 0.3)`
+    g.lineWidth = 1.2
+    g.beginPath()
+    g.arc(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, r, 0, TAU)
+    g.stroke()
+  }
+  g.restore()
   return texture(canvas)
 }
 
@@ -350,50 +426,57 @@ export function windowTexture(): THREE.Texture {
   return texture(canvas)
 }
 
-/** 环绕四周的远山，三层由远及近，山顶有雪 */
-export function mountainTexture(): THREE.Texture {
-  const W = 2048
-  const H = 256
-  const { canvas, g } = make(W, H)
-  const layers = [
-    { base: 150, amp: 78, body: '#13283a', snow: 'rgba(170, 195, 225, 0.5)', seed: 1.3 },
-    { base: 178, amp: 56, body: '#0d1d2c', snow: 'rgba(150, 178, 210, 0.36)', seed: 4.1 },
-    { base: 206, amp: 34, body: '#081521', snow: 'rgba(130, 160, 195, 0.22)', seed: 7.7 },
-  ]
-  for (const layer of layers) {
-    // 用整数倍频率的正弦叠加，贴图左右两端才接得上
-    const ridge = (x: number) => {
-      const u = (x / W) * TAU
-      const n =
-        Math.sin(u * 3 + layer.seed) * 0.4 +
-        Math.sin(u * 7 + layer.seed * 2) * 0.25 +
-        Math.abs(Math.sin(u * 13 + layer.seed * 3)) * 0.3 +
-        Math.sin(u * 29 + layer.seed) * 0.08 +
-        Math.sin(u * 61 + layer.seed * 5) * 0.04
-      return layer.base - layer.amp * (0.45 + n * 0.6)
-    }
+/** 雪地上的一个靴印：朝上是脚尖。只要不透明度，颜色由材质给 */
+export function bootTexture(): THREE.Texture {
+  const { canvas, g } = make(64, 128)
+  const sole = (grow: number, alpha: number) => {
+    g.fillStyle = `rgba(255, 255, 255, ${alpha})`
     g.beginPath()
-    g.moveTo(0, H)
-    for (let x = 0; x <= W; x += 4) g.lineTo(x, ridge(x))
-    g.lineTo(W, H)
-    g.closePath()
-    g.fillStyle = layer.body
+    g.ellipse(32, 44, 17 + grow, 32 + grow, 0, 0, TAU)
+    g.ellipse(32, 98, 14 + grow, 18 + grow, 0, 0, TAU)
     g.fill()
-    g.save()
-    g.clip()
-    for (let x = 0; x <= W; x += 4) {
-      const top = ridge(x)
-      const cap = g.createLinearGradient(0, top, 0, top + 46)
-      cap.addColorStop(0, layer.snow)
-      cap.addColorStop(1, 'rgba(160, 190, 220, 0)')
-      g.fillStyle = cap
-      g.fillRect(x, top, 4, 46)
-    }
-    g.restore()
   }
-  const t = texture(canvas)
-  t.wrapS = THREE.RepeatWrapping
-  return t
+  sole(5, 0.16)
+  sole(2, 0.3)
+  sole(0, 0.95)
+  // 鞋底的横纹
+  g.globalCompositeOperation = 'destination-out'
+  g.fillStyle = 'rgba(0, 0, 0, 0.4)'
+  for (let y = 20; y < 112; y += 11) g.fillRect(12, y, 40, 4)
+  return texture(canvas)
+}
+
+/** 雪地里点着蜡烛的纸灯笼：烛火在底部，把纸袋映得下亮上暗，纸上镂着一颗星 */
+export function paperBagTexture(): THREE.Texture {
+  const { canvas, g } = make(64, 96)
+  const paper = g.createLinearGradient(0, 96, 0, 0)
+  paper.addColorStop(0, '#ffb04a')
+  paper.addColorStop(0.35, '#ff9a34')
+  paper.addColorStop(0.75, '#c8641c')
+  paper.addColorStop(1, '#7a3a12')
+  g.fillStyle = paper
+  g.fillRect(0, 0, 64, 96)
+  const flame = g.createRadialGradient(32, 72, 2, 32, 66, 34)
+  flame.addColorStop(0, 'rgba(255, 246, 200, 1)')
+  flame.addColorStop(0.4, 'rgba(255, 214, 120, 0.7)')
+  flame.addColorStop(1, 'rgba(255, 170, 70, 0)')
+  g.fillStyle = flame
+  g.fillRect(0, 0, 64, 96)
+  g.fillStyle = '#fff3cc'
+  g.beginPath()
+  for (let k = 0; k < 10; k++) {
+    const r = k % 2 ? 5.5 : 13
+    const a = (k / 10) * TAU - Math.PI / 2
+    g.lineTo(32 + Math.cos(a) * r, 38 + Math.sin(a) * r)
+  }
+  g.closePath()
+  g.fill()
+  // 折起来的袋口和两边的折痕
+  g.fillStyle = 'rgba(80, 34, 10, 0.55)'
+  g.fillRect(0, 0, 64, 9)
+  g.fillRect(0, 0, 2, 96)
+  g.fillRect(62, 0, 2, 96)
+  return texture(canvas)
 }
 
 /** 圆形广场的铺地：一圈圈石板深浅交替，其中两圈是镶边 */

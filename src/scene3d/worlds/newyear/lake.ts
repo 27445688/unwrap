@@ -1,18 +1,10 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { TAU, TONE, glowPoints, polar, type GlowSpot } from '../../common'
+import { TAU, TONE, glowPoints, graded, polar, tinted, type GlowSpot } from '../../common'
 import { BRIDGES, ISLAND, SHORE, SIGNS, apart, deckHeight } from './layout'
+import type { Shared } from './shared'
 
 // 湖面上的东西：两座步行桥、游船、放烟花的驳船，和环着钟楼的一圈灯光喷泉
-
-interface Shared {
-  low: boolean
-  rng: () => number
-  dot: THREE.Texture
-  steady: GlowSpot[]
-  beacons: GlowSpot[]
-  uniforms: { uTime: { value: number }; uScale: { value: number } }
-}
 
 /** 放烟花的驳船离湖心多远 */
 const BARGE_R = 92
@@ -43,7 +35,7 @@ function buildFountains(low: boolean, dot: THREE.Texture, uniforms: Shared['unif
   const position: number[] = []
   const jet: number[] = []
   const seed: number[] = []
-  const drops = low ? 20 : 48
+  const drops = low ? 44 : 130
   const step = low ? 0.21 : 0.105
   let n = 0
   for (let angle = 0; angle < TAU - 0.01; angle += step, n++) {
@@ -90,10 +82,12 @@ function buildFountains(low: boolean, dot: THREE.Texture, uniforms: Shared['unif
           vec2 drift = (inward * aJet.w + vec2(-inward.y, inward.x) * aSeed.y) * age * 2.2;
           vec3 p = vec3(position.x + drift.x, position.y + max(y, 0.0), position.z + drift.y);
           vec3 tint = 0.5 + 0.5 * cos(6.2832 * (uTime * 0.03 + aJet.x * 0.159 + vec3(0.0, 0.33, 0.67)));
-          vColor = mix(vec3(1.0), tint, 0.65) * (0.6 - 0.25 * age / period) * step(0.0, y);
+          vColor = mix(vec3(1.0), tint, 0.65) * (0.62 - 0.42 * age / period) * step(0.0, y);
           vec4 mv = viewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mv;
-          gl_PointSize = clamp(1.15 * uScale / max(0.1, -mv.z), 1.5, 40.0);
+          // 水柱里的水滴细，喷到顶散开的水花大一些、淡一些
+          float loose = age / period;
+          gl_PointSize = clamp((${low ? '0.62' : '0.42'} + 0.5 * loose * loose) * uScale / max(0.1, -mv.z), 1.5, 40.0);
         }
       `,
       fragmentShader: `
@@ -116,30 +110,43 @@ function buildFountains(low: boolean, dot: THREE.Texture, uniforms: Shared['unif
 
 export function buildLake({ low, rng, dot, steady, beacons, uniforms }: Shared) {
   const group = new THREE.Group()
-  const stone = new THREE.MeshStandardMaterial({ color: 0x23262f, roughness: 0.9 })
   const hullPaint = new THREE.MeshStandardMaterial({ color: 0x10131c, roughness: 0.7 })
 
   // ---------- 步行桥：从岛上到岸边，中间拱起来 ----------
+  // 灯光是画在颜色里的：栏杆上的灯照亮桥面，桥身两侧各有一道灯带，桥墩越往下越暗
   const spans: THREE.BufferGeometry[] = []
+  const deck = new THREE.Color(0.05, 0.038, 0.032)
+  const strip = new THREE.Color(0.95, 0.58, 0.26)
   for (const angle of BRIDGES) {
     const right = new THREE.Vector3(Math.cos(angle), 0, -Math.sin(angle))
     for (let r = ISLAND - 1, i = 0; r < SHORE; r += 7, i++) {
       const y0 = deckHeight(r)
       const y1 = deckHeight(r + 7)
       const at = polar(angle, r + 3.5, (y0 + y1) / 2)
-      spans.push(new THREE.BoxGeometry(3.6, 0.5, Math.hypot(7, y1 - y0) + 0.1).rotateX(-Math.atan2(y1 - y0, 7)).rotateY(angle).translate(at.x, at.y, at.z))
+      const length = Math.hypot(7, y1 - y0) + 0.1
+      const lay = (geometry: THREE.BufferGeometry) => geometry.rotateX(-Math.atan2(y1 - y0, 7)).rotateY(angle).translate(at.x, at.y, at.z)
+      spans.push(tinted(lay(new THREE.BoxGeometry(3.6, 0.5, length)), deck))
+      for (const side of [-1.83, 1.83]) spans.push(tinted(lay(new THREE.BoxGeometry(0.06, 0.12, length).translate(side, -0.14, 0)), strip))
       if (i % 2 === 0) {
         const foot = polar(angle, r)
-        spans.push(new THREE.BoxGeometry(1.3, y0 + 3, 1.3).translate(foot.x, (y0 - 3) / 2, foot.z))
+        spans.push(graded(new THREE.BoxGeometry(1.3, y0 + 3, 1.3, 1, 4, 1).translate(foot.x, (y0 - 3) / 2, foot.z), [0.008, 0.009, 0.018], [0.075, 0.046, 0.028], 0, y0))
       }
       for (const rr of [r, r + 3.5]) {
         for (const side of [-1.75, 1.75]) steady.push({ p: polar(angle, rr, deckHeight(rr) + 1.3).addScaledVector(right, side), color: 0xffe2b0, size: 1.3 })
       }
     }
   }
-  // 驳船
+  // 驳船：甲板上一排排的发射筒，船尾一间小舱，四周一道红色的灯带
   for (const barge of BARGES) {
-    spans.push(new THREE.BoxGeometry(12, 1.6, 7).translate(barge.x, 0.3, barge.z))
+    const put = (geometry: THREE.BufferGeometry, color: THREE.Color) => spans.push(tinted(geometry.translate(barge.x, 0, barge.z), color))
+    put(new THREE.BoxGeometry(12, 1.6, 7).translate(0, 0.3, 0), new THREE.Color(0.018, 0.018, 0.028))
+    for (const z of [-3.52, 3.52]) put(new THREE.BoxGeometry(12, 0.14, 0.05).translate(0, 0.86, z), new THREE.Color(0.8, 0.16, 0.08))
+    for (const x of [-6.02, 6.02]) put(new THREE.BoxGeometry(0.05, 0.14, 7).translate(x, 0.86, 0), new THREE.Color(0.8, 0.16, 0.08))
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 6; col++) put(new THREE.CylinderGeometry(0.34, 0.34, 1.3, 7).translate(-4.6 + col * 1.15, 1.75, -2 + row * 2), new THREE.Color(0.075, 0.05, 0.04))
+    }
+    put(new THREE.BoxGeometry(2.2, 2, 3).translate(4.2, 2.1, 0), new THREE.Color(0.045, 0.04, 0.045))
+    put(new THREE.BoxGeometry(0.05, 0.7, 2).translate(3.08, 2.4, 0), new THREE.Color(1, 0.66, 0.32))
     for (const [x, z] of [
       [-5.6, -3.2],
       [5.6, -3.2],
@@ -149,7 +156,7 @@ export function buildLake({ low, rng, dot, steady, beacons, uniforms }: Shared) 
       beacons.push({ p: new THREE.Vector3(barge.x + x, 1.6, barge.z + z), color: 0xff4a3a, size: 1.5 })
     }
   }
-  group.add(new THREE.Mesh(mergeGeometries(spans), stone))
+  group.add(new THREE.Mesh(mergeGeometries(spans), new THREE.MeshBasicMaterial({ vertexColors: true })))
 
   // ---------- 游船：两层舱室亮着灯，船头到船尾拉着一串彩灯 ----------
   const outline = new THREE.Shape()

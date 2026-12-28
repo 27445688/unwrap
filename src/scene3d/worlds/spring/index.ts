@@ -6,6 +6,7 @@ import {
   SnowField,
   Sparks,
   TAU,
+  UNREFLECTED,
   cloudLayer,
   disposeScene,
   gainOf,
@@ -22,13 +23,16 @@ import { playSound } from '../../../lib/sound'
 import { BurstLights, Fireworks3D, patternSize, type FireworkKind } from '../../fireworks'
 import { burstSound, soundAt } from '../../sfx'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
-import { mountainTexture, softDot } from '../../textures'
+import { inkRange } from '../../range'
+import { softDot } from '../../textures'
 import { makeWater } from '../../water'
 import { buildDragon } from './dragon'
 import { buildIsland } from './island'
 import { buildLake } from './lake'
+import { bigLanternParts, lanternPoints, lanternTexture, skyLanternMesh } from './lanterns'
 import { GROUND, ISLAND, ORBIT, SHORE, TERRACE } from './layout'
 import { buildPagoda } from './pagoda'
+import type { Shared } from './shared'
 import { buildTown } from './town'
 
 // 除夕夜的水乡：湖心岛上一座八角塔，龙灯绕着塔跑，四周一圈挂满灯笼的老街。
@@ -38,62 +42,6 @@ const PALETTE = [0xffc83d, 0xff4530, 0xff8a2a, 0xffe9b0, 0xff3b7a, 0xffc83d, 0xf
 /** 近处那几只大灯笼离镜头多远 */
 const LANTERN_DEPTH = 6.5
 const ROPE = 5
-
-/** 灯笼正面的金色“福”字 */
-function fuTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = 128
-  const g = canvas.getContext('2d')!
-  const font = "600 96px 'Unwrap Title', 'Songti SC', 'Noto Serif SC', 'STSong', 'SimSun', serif"
-  const draw = () => {
-    g.clearRect(0, 0, 128, 128)
-    g.fillStyle = '#ffd66b'
-    g.font = font
-    g.textAlign = 'center'
-    g.textBaseline = 'middle'
-    g.fillText('福', 64, 70)
-  }
-  draw()
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  // 标题字体可能还没下载完：先用系统字体画，下载好了重画一遍
-  void document.fonts.load(font, '福').then(() => {
-    draw()
-    texture.needsUpdate = true
-  })
-  return texture
-}
-
-/** 孔明灯：下面敞着口，火光把纸罩映得下亮上暗 */
-function skyLanternMesh(count: number): THREE.InstancedMesh {
-  const canvas = document.createElement('canvas')
-  canvas.width = 4
-  canvas.height = 64
-  const g = canvas.getContext('2d')!
-  const paper = g.createLinearGradient(0, 64, 0, 0)
-  paper.addColorStop(0, '#ffc45a')
-  paper.addColorStop(0.3, '#ff7a26')
-  paper.addColorStop(1, '#a8320f')
-  g.fillStyle = paper
-  g.fillRect(0, 0, 4, 64)
-  const map = new THREE.CanvasTexture(canvas)
-  map.colorSpace = THREE.SRGBColorSpace
-  const profile = [
-    [0.5, -0.8],
-    [0.82, -0.3],
-    [0.95, 0.25],
-    [0.8, 0.75],
-    [0.45, 0.95],
-    [0.001, 1],
-  ].map(([r, y]) => new THREE.Vector2(r, y))
-  const mesh = new THREE.InstancedMesh(
-    new THREE.LatheGeometry(profile, 14),
-    new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }),
-    count,
-  )
-  mesh.frustumCulled = false
-  return mesh
-}
 
 interface HangingLantern {
   group: THREE.Group
@@ -114,6 +62,9 @@ export default function createSpring(env: WorldEnv): World {
   const uniforms = { uTime: time, uScale: { value: 1 } }
   const steady: GlowSpot[] = []
   const twinkle: GlowSpot[] = []
+  const lanterns: GlowSpot[] = []
+  const lanternMap = lanternTexture()
+  const shared: Shared = { low: env.low, rng, dot, lanternMap, steady, twinkle, lanterns, uniforms }
 
   // ---------- 天和远山 ----------
   scene.add(new THREE.HemisphereLight(0x6a3228, 0x100606, 0.8))
@@ -132,73 +83,59 @@ export default function createSpring(env: WorldEnv): World {
   scene.add(stars, clouds)
   for (let k = 0; k < 6; k++) {
     const haze = glowSprite(dot, 0xff7a3a, 0.14, 1)
-    haze.position.copy(polar((k / 6) * TAU, 390, 12))
+    // 比最近的一层山再近一些：离得一样远的话，雾光和山会互相穿插，露出一道竖直的断口
+    haze.position.copy(polar((k / 6) * TAU, 340, 12))
     haze.scale.set(420, 100, 1)
     haze.renderOrder = -6
+    haze.layers.set(UNREFLECTED)
     scene.add(haze)
   }
-  const hillMap = mountainTexture()
-  hillMap.repeat.x = 2
-  const hills = new THREE.Mesh(
-    new THREE.CylinderGeometry(330, 330, 70, 96, 1, true),
-    new THREE.MeshBasicMaterial({ map: hillMap, color: new THREE.Color(0.5, 0.26, 0.24), transparent: true, side: THREE.BackSide, fog: false, depthWrite: false }),
+  // 水墨似的远山，三层，山脚化在被灯火映红的雾里
+  scene.add(
+    inkRange(
+      [
+        { radius: 560, foot: -8, peak: 104, ridge: new THREE.Color(0.05, 0.013, 0.02), mist: new THREE.Color(0.13, 0.034, 0.022) },
+        { radius: 470, foot: -8, peak: 72, ridge: new THREE.Color(0.03, 0.0085, 0.015), mist: new THREE.Color(0.105, 0.028, 0.018) },
+        { radius: 390, foot: -8, peak: 44, ridge: new THREE.Color(0.016, 0.005, 0.009), mist: new THREE.Color(0.075, 0.021, 0.014) },
+      ],
+      9,
+      env.low,
+    ),
   )
-  hills.position.y = 24
-  hills.renderOrder = -2
-  scene.add(hills)
 
   // ---------- 塔、岛、龙、镇、湖 ----------
-  const pagoda = buildPagoda(steady)
-  const island = buildIsland(env.low, rng, steady, twinkle, pagoda.eaveTips)
-  const dragon = buildDragon(dot)
-  // 第二条是金龙：零点一到才出场，节日当天两条龙一起绕着塔跑
-  const goldDragon = buildDragon(dot, true, 55)
-  goldDragon.group.visible = false
-  const lake = buildLake({ low: env.low, rng, dot, steady, uniforms })
-  scene.add(pagoda.group, island.group, dragon.group, goldDragon.group, buildTown({ low: env.low, rng, steady, twinkle }), lake.group)
+  const pagoda = buildPagoda(shared)
+  const island = buildIsland(shared, pagoda.eaveTips)
+  const dragon = buildDragon(dot, time, env.low)
+  // 第二条是金龙：零点一到才出场，节日当天两条龙一起绕着塔跑。要用的时候再塑（读秒一开始就备好），平时打开页面不用等它
+  let goldDragon: ReturnType<typeof buildDragon> | null = null
+  const summonGold = () => {
+    if (!goldDragon) {
+      goldDragon = buildDragon(dot, time, env.low, true, 55)
+      scene.add(goldDragon.group)
+    }
+    return goldDragon
+  }
+  const lake = buildLake(shared)
+  const town = buildTown(shared)
+  scene.add(pagoda.group, island.group, dragon.group, town.group, lake.group)
   scene.add(makeWater(1000, 1000, 0x0b0303, time, env.low))
-  const lanternLights = glowPoints(steady, dot, uniforms)
-  const lanternGain = gainOf(lanternLights)
-  scene.add(lanternLights, glowPoints(twinkle, dot, uniforms, 0.6))
+  const lamps = glowPoints(steady, dot, uniforms)
+  const redLanterns = lanternPoints(lanterns, lanternMap, uniforms)
+  /** 满城的灯：读秒时一起暗下去，零点一起亮起来 */
+  const lampGains = [gainOf(lamps), redLanterns.gain]
+  scene.add(lamps, redLanterns.points, glowPoints(twinkle, dot, uniforms, 0.6))
 
   // ---------- 近处垂下来的大灯笼：挂在“眼前”，跟着镜头走 ----------
-  const lanternRed = new THREE.MeshStandardMaterial({ color: 0xd92a16, roughness: 0.55, emissive: 0xff2a10, emissiveIntensity: 1.1 })
-  const brass = new THREE.MeshStandardMaterial({ color: 0xe0b04a, roughness: 0.35, metalness: 0.9, emissive: 0x5a3408 })
-  const ribs = new THREE.LineBasicMaterial({ color: 0x8a1408 })
-  const fu = new THREE.MeshBasicMaterial({ map: fuTexture(), transparent: true, depthWrite: false, color: new THREE.Color(1.5, 1.3, 0.8) })
-  const tasselRed = new THREE.MeshStandardMaterial({ color: 0xc81e12, roughness: 0.8 })
+  const big = bigLanternParts(dot, time)
   const hanging: HangingLantern[] = []
+  const cord = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -ROPE, 0)])
+  const cordLine = new THREE.LineBasicMaterial({ color: 0xc89a48 })
   for (let n = 0; n < 4; n++) {
-    const s = n < 2 ? 0.46 : 0.36
     const group = new THREE.Group()
-    const body = new THREE.Group()
-    const shell = new THREE.Mesh(new THREE.SphereGeometry(s, 24, 16), lanternRed)
-    shell.scale.y = 0.84
-    body.add(shell)
-    const hoop = new THREE.EllipseCurve(0, 0, s * 1.005, s * 0.845).getPoints(24).map((q) => new THREE.Vector3(q.x, q.y, 0))
-    for (let k = 0; k < 6; k++) {
-      const rib = new THREE.Line(new THREE.BufferGeometry().setFromPoints(hoop), ribs)
-      rib.rotation.y = (k / 6) * Math.PI
-      body.add(rib)
-    }
-    for (const side of [-1, 1]) {
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.36, s * 0.36, s * 0.14, 16), brass)
-      cap.position.y = side * s * 0.84
-      body.add(cap)
-    }
-    const tassel = new THREE.Mesh(new THREE.CylinderGeometry(s * 0.035, s * 0.11, s * 0.95, 8), tasselRed)
-    tassel.position.y = -s * 1.45
-    const label = new THREE.Mesh(new THREE.PlaneGeometry(s * 1.05, s * 1.05), fu)
-    label.position.z = s * 1.01
-    const glow = glowSprite(dot, 0xff4a22, 0.42, s * 5.2)
-    glow.renderOrder = 2
-    body.add(tassel, label, glow)
-    const rope = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, -ROPE, 0)]),
-      new THREE.LineBasicMaterial({ color: 0xc89a48 }),
-    )
+    const body = big.make(n < 2 ? 0.46 : 0.36)
     body.position.y = -ROPE
-    group.add(rope, body)
+    group.add(new THREE.Line(cord, cordLine), body)
     scene.add(group)
     hanging.push({ group, body, hook: new THREE.Vector3(), angle: 0, speed: 0, phase: rng() * TAU })
   }
@@ -219,6 +156,7 @@ export default function createSpring(env: WorldEnv): World {
     phase: rng() * TAU,
     size: 0.8 + rng() * 0.7,
   }))
+  const lean = new THREE.Euler()
   const lanternGlow = glowPoints(
     Array.from({ length: capacity }, () => ({ p: new THREE.Vector3(0, -50, 0), color: 0xff7a2a, size: 4.6 })),
     dot,
@@ -230,7 +168,7 @@ export default function createSpring(env: WorldEnv): World {
   const fireworks = new Fireworks3D(dot, PALETTE, env.low)
   const flashes = new BurstLights(env.low ? 2 : 3, 300)
   fireworks.onBurst = (x, y, z, color, scale) => {
-    flashes.flash(x, y, z, color, 1100)
+    flashes.flash(x, y, z, color, 700)
     burstSound(x, y, z, scale, view, 130)
   }
   const snow = new SnowField(env.low ? 500 : 1100, new THREE.Vector3(60, 36, 60), dot)
@@ -330,7 +268,7 @@ export default function createSpring(env: WorldEnv): World {
   }
 
   const matrix = new THREE.Matrix4()
-  const still = new THREE.Quaternion()
+  const tilt = new THREE.Quaternion()
   const size = new THREE.Vector3()
   const forward = new THREE.Vector3()
   const spot = new THREE.Vector3()
@@ -358,9 +296,9 @@ export default function createSpring(env: WorldEnv): World {
             [9, 0],
           ]
         : [
-            [-0.87, 0.3],
+            [-0.85, 0.3],
             [0.88, 0.22],
-            [-0.67, 0.15],
+            [-0.66, 0.15],
             [9, 0],
           ]
       hanging.forEach((lantern, i) => {
@@ -370,6 +308,8 @@ export default function createSpring(env: WorldEnv): World {
         lantern.hook.set((fx - framing.shiftX * 2) * halfWidth, Math.tan(elevation) * LANTERN_DEPTH + ROPE, LANTERN_DEPTH)
         // 视角宽窄不一，灯笼在屏幕上的大小保持不变
         lantern.body.scale.setScalar((tall ? 0.5 : 1) * (Math.tan(half) / 0.47))
+        // “福”字对着看的人，而不是对着画面的正前方：挂在两边的灯笼才不会把字偏到一侧去
+        lantern.body.rotation.y = -Math.atan2(lantern.hook.x, lantern.hook.z)
       })
       return framing
     },
@@ -396,16 +336,20 @@ export default function createSpring(env: WorldEnv): World {
         lastDigit = digit
         if (digit) pagoda.tick()
       }
-      lanternGain.value = (1 - 0.7 * hush) * (1 + 0.45 * lively)
+      for (const gain of lampGains) gain.value = (1 - 0.7 * hush) * (1 + 0.45 * lively)
       // 金龙在零点出场，节日当天一直在
-      goldDragon.group.visible = glory > 0 || ctx.party
+      if (glory > 0 || ctx.party || ctx.countdown !== null) summonGold().group.visible = glory > 0 || ctx.party
+      else if (goldDragon) goldDragon.group.visible = false
 
       pagoda.update(dt)
       const pace = dt * (1 - 0.85 * hush)
-      dragon.update(pace, t)
-      if (goldDragon.group.visible) goldDragon.update(pace, t)
+      dragon.update(pace, t, ctx.camera.position)
+      if (goldDragon?.group.visible) goldDragon.update(pace, t, ctx.camera.position)
       lake.update(dt, t)
       island.crackers.update(dt, fireworks.sparks)
+      // 人群跟着场面走：零点一到都举起手来
+      for (const cheer of [island.cheer, town.cheer]) cheer.value += (Math.max(glory, ctx.party ? 0.35 : 0) - cheer.value) * Math.min(1, dt * 2)
+      big.glow.value = 1 - 0.45 * hush
       paper.update(dt, ctx.pointScale)
 
       if (!ctx.quiet && dt > 0 && hush < 0.3 && !cues?.running) {
@@ -454,7 +398,9 @@ export default function createSpring(env: WorldEnv): World {
         f.p.y += f.rise * dt * (1 - 0.7 * hush)
         f.p.x += Math.sin(t * 0.3 + f.phase) * 0.3 * dt
         if (f.p.y > 120 && i < drifting) f.p.copy(adrift(Math.random, 3))
-        skyLanterns.setMatrixAt(i, matrix.compose(f.p, still, size.setScalar(f.size)))
+        // 一边升一边慢慢地转，微微地晃
+        lean.set(0.07 * Math.sin(t * 0.7 + f.phase * 3), f.phase + t * 0.12, 0.07 * Math.cos(t * 0.6 + f.phase * 5))
+        skyLanterns.setMatrixAt(i, matrix.compose(f.p, tilt.setFromEuler(lean), size.setScalar(f.size)))
         glowAt.setXYZ(i, f.p.x, f.p.y - 0.3 * f.size, f.p.z)
       })
       // 访客放的那几盏飘出视野就收走
@@ -496,7 +442,7 @@ export default function createSpring(env: WorldEnv): World {
       }
       // 点龙头：龙跑快一阵，嘴里喷出一把火星
       for (const which of [dragon, goldDragon]) {
-        if (!which.group.visible || !ray.intersectObject(which.hit, false).length) continue
+        if (!which?.group.visible || !ray.intersectObject(which.hit, false).length) continue
         which.cheer()
         playSound('drums', { volume: 0.8 })
         breathe(which)
@@ -550,7 +496,7 @@ export default function createSpring(env: WorldEnv): World {
             dragon.cheer(3)
             // 锣鼓开场
             playSound('drums')
-            goldDragon.cheer(3)
+            summonGold().cheer(3)
             breathe(dragon)
             for (const lantern of hanging) lantern.speed += Math.random() < 0.5 ? 0.22 : -0.22
             releaseLanterns(Math.round(mass * 0.25))
@@ -578,7 +524,7 @@ export default function createSpring(env: WorldEnv): World {
       for (let k = 1; k <= 6; k++) list.push([k * 2.2, () => releaseLanterns(Math.round(mass * 0.125))])
       // 鞭炮一挂接一挂；两条龙轮流喷火
       for (const at of [10.5, 21, 32]) list.push([at, () => void crack(0)], [at + 0.8, () => void crack(1)])
-      for (let at = 3; at < 36; at += 3) list.push([at, () => breathe(at % 6 ? goldDragon : dragon)])
+      for (let at = 3; at < 36; at += 3) list.push([at, () => breathe(at % 6 ? summonGold() : dragon)])
       // “新春快乐”：宽屏上四个字一字排开，手机上一个字一个字地放
       patterns.words.forEach((dots, i) => {
         if (env.low) list.push([15.5 + i * 1.5, () => launchPattern(camera, 0, 0.6, dots, 0.2, 0xffc83d)])

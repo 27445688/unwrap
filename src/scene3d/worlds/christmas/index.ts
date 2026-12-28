@@ -12,7 +12,7 @@ import {
   flareTexture,
   frondTexture,
   moonTexture,
-  mountainTexture,
+  paperBagTexture,
   pineTexture,
   softDot,
   streakTexture,
@@ -20,8 +20,9 @@ import {
 import { makeCampfire, makeDeer, makeGazebo, makeMailbox, makeNorthPole, makeTrain } from './extras'
 import { giftWraps, makeCabin, makeGift, makeLamp, makeSnowman } from './props'
 import { makeSantaTeam } from './santa'
+import { footprints, forest, hill, snowGlints, snowGround, snowRange } from './terrain'
 import { Baubles, LIGHT_MODES, LightString, SnowClumps, Sprigs, beadGarland, growFir, treeStar, type Lighting } from './tree'
-import { VILLAGE, makeVillage } from './village'
+import { makeVillage } from './village'
 
 const TREE_HEIGHT = 4.4
 /** 玩具火车的轨道离树多远：在礼物外面、雪人里面 */
@@ -34,17 +35,6 @@ const FOG_COLOR = 0x0a1826
 const FOG_DENSITY = 0.015
 
 const lerp = THREE.MathUtils.lerp
-const smooth = THREE.MathUtils.smoothstep
-
-/** 地形：中间一片平地，四周微微起伏，远处缓缓抬高，把地平线藏到林子和山后面 */
-function hill(x: number, z: number): number {
-  const r = Math.hypot(x, z)
-  const waves =
-    0.5 * Math.sin(x * 0.11 + 1.3) * Math.cos(z * 0.09 - 0.4) +
-    0.22 * Math.sin(x * 0.27 + z * 0.21) +
-    0.1 * Math.sin(x * 0.6 - z * 0.45)
-  return waves * smooth(r, 5, 16) + Math.max(0, r - 30) ** 2 * 0.0012
-}
 
 /** 挂饰反射的环境：深蓝的夜，四周散着暖色的灯，一侧有冷色的月光 */
 function buildEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
@@ -127,8 +117,8 @@ function auroraCurtain(
         void main() {
           vUv = uv;
           // 光幕前后折叠着飘，上沿摆得更开
-          float fold = sin(aAngle * 9.0 + uTime * 0.11 + uSeed) * 14.0 + sin(aAngle * 23.0 - uTime * 0.17 + uSeed) * 5.0;
-          fold += uv.y * 10.0 * sin(aAngle * 5.0 + uTime * 0.2);
+          float fold = sin(aAngle * 9.0 + uTime * 0.11 + uSeed) * 20.0 + sin(aAngle * 23.0 - uTime * 0.17 + uSeed) * 7.0;
+          fold += uv.y * 14.0 * sin(aAngle * 5.0 + uTime * 0.2);
           vec3 p = position;
           p.xz *= 1.0 + fold / uRadius;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
@@ -168,132 +158,6 @@ function auroraCurtain(
   mesh.frustumCulled = false
   mesh.renderOrder = -6
   return mesh
-}
-
-/** 远处的树林：每棵是一张始终转向镜头的贴图 */
-function forest(map: THREE.Texture, lighting: Lighting, count: number): THREE.Mesh {
-  const rng = seeded(31)
-  const tree = new Float32Array(count * 4)
-  const tint = new Float32Array(count)
-  for (let i = 0; i < count; i++) {
-    const a = rng() * TAU
-    let r = 24 + rng() * rng() * 58
-    let x = Math.cos(a) * r
-    let z = Math.sin(a) * r
-    // 村子那一片不长树：落在空地里的挪到空地后面去
-    let off = (Math.atan2(x, z) - VILLAGE.at) % TAU
-    if (off > Math.PI) off -= TAU
-    else if (off < -Math.PI) off += TAU
-    if (Math.abs(off) < VILLAGE.half && r < VILLAGE.far) {
-      const out = (VILLAGE.far + 1 + rng() * 22) / r
-      r *= out
-      x *= out
-      z *= out
-    }
-    tree.set([x, hill(x, z) - 0.2, z, 3.5 + rng() * 3.5 + r * 0.02], i * 4)
-    tint[i] = rng()
-  }
-  const geometry = new THREE.InstancedBufferGeometry()
-  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), 3))
-  geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), 2))
-  geometry.setIndex([0, 1, 2, 2, 1, 3])
-  geometry.setAttribute('aTree', new THREE.InstancedBufferAttribute(tree, 4))
-  geometry.setAttribute('aTint', new THREE.InstancedBufferAttribute(tint, 1))
-  geometry.instanceCount = count
-  const mesh = new THREE.Mesh(
-    geometry,
-    new THREE.ShaderMaterial({
-      uniforms: { ...lighting, uMap: { value: map } },
-      vertexShader: `
-        attribute vec4 aTree;
-        attribute float aTint;
-        varying vec2 vUv;
-        varying float vTint;
-        varying float vDist;
-        void main() {
-          vUv = uv;
-          vTint = aTint;
-          vec3 toCamera = cameraPosition - aTree.xyz;
-          vec3 right = normalize(vec3(toCamera.z, 0.0, -toCamera.x));
-          vec3 world = aTree.xyz + right * (uv.x - 0.5) * aTree.w * 0.5 + vec3(0.0, uv.y * aTree.w, 0.0);
-          vec4 mv = viewMatrix * vec4(world, 1.0);
-          vDist = -mv.z;
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform sampler2D uMap;
-        uniform vec3 uMoonColor;
-        uniform vec3 uSkyColor;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        varying vec2 vUv;
-        varying float vTint;
-        varying float vDist;
-        void main() {
-          vec4 tex = texture2D(uMap, vUv);
-          if (tex.a < 0.4) discard;
-          vec3 col = tex.rgb * (uSkyColor * 1.2 + uMoonColor * 0.45) * mix(0.7, 1.2, vTint);
-          col = mix(col, uFogColor, 1.0 - exp(-uFogDensity * uFogDensity * vDist * vDist));
-          gl_FragColor = vec4(col, 1.0);
-          ${TONE}
-        }
-      `,
-      side: THREE.DoubleSide,
-    }),
-  )
-  mesh.frustumCulled = false
-  return mesh
-}
-
-/** 雪地上的闪光：每粒雪晶朝向不同，镜头一动，亮起来的就换一批 */
-function snowGlints(count: number, lighting: Lighting, pixelRatio: { value: number }): THREE.Points {
-  const rng = seeded(52)
-  const position = new Float32Array(count * 3)
-  const seed = new Float32Array(count)
-  for (let i = 0; i < count; i++) {
-    const a = rng() * TAU
-    const r = 1.5 + Math.sqrt(rng()) * 15
-    const x = Math.cos(a) * r
-    const z = Math.sin(a) * r
-    position.set([x, hill(x, z) + 0.03, z], i * 3)
-    seed[i] = rng()
-  }
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.BufferAttribute(position, 3))
-  geometry.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1))
-  const points = new THREE.Points(
-    geometry,
-    new THREE.ShaderMaterial({
-      uniforms: { uTime: lighting.uTime, uPixelRatio: pixelRatio },
-      vertexShader: `
-        attribute float aSeed;
-        uniform float uTime;
-        uniform float uPixelRatio;
-        varying float vGlint;
-        void main() {
-          vec3 view = normalize(cameraPosition - position);
-          vec3 facet = vec3(sin(aSeed * 91.7), 0.3, cos(aSeed * 47.3));
-          vGlint = pow(max(sin(dot(view, facet) * 60.0 + aSeed * 30.0 + uTime * 0.5), 0.0), 26.0);
-          gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
-          gl_PointSize = (1.2 + 2.4 * vGlint) * uPixelRatio;
-        }
-      `,
-      fragmentShader: `
-        varying float vGlint;
-        void main() {
-          float d = length(gl_PointCoord - 0.5) * 2.0;
-          gl_FragColor = vec4(vec3(0.8, 0.9, 1.0) * vGlint * 1.5 * (1.0 - smoothstep(0.0, 1.0, d)), 1.0);
-          ${TONE}
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  )
-  points.frustumCulled = false
-  return points
 }
 
 interface Gift {
@@ -369,60 +233,44 @@ export default function createChristmas(env: WorldEnv): World {
   const streaks = streakTexture()
   const north = -Math.PI / 2
   const auroras = [
-    auroraCurtain(streaks, lighting.uTime, 260, 62, 70, north - 1.25, north + 1, 0.3, 0.3),
-    auroraCurtain(streaks, lighting.uTime, 310, 100, 90, north - 0.6, north + 1.7, 2.1, 0.2),
-    auroraCurtain(streaks, lighting.uTime, 230, 48, 56, north - 2.3, north - 0.25, 4.4, 0.26),
+    // 都在雪山的背后（山最远到 300）
+    auroraCurtain(streaks, lighting.uTime, 377, 92, 102, north - 1.25, north + 1, 0.3, 0.3),
+    auroraCurtain(streaks, lighting.uTime, 450, 145, 130, north - 0.6, north + 1.7, 2.1, 0.2),
+    auroraCurtain(streaks, lighting.uTime, 334, 74, 82, north - 2.3, north - 0.25, 4.4, 0.26),
     // 南边的天上也有一幅，转到哪边都不空
-    auroraCurtain(streaks, lighting.uTime, 280, 74, 76, -north - 1, -north + 0.9, 6.2, 0.22),
+    auroraCurtain(streaks, lighting.uTime, 406, 107, 110, -north - 1, -north + 0.9, 6.2, 0.22),
   ].map((mesh) => {
     const intensity = (mesh.material as THREE.ShaderMaterial).uniforms.uIntensity
     return { mesh, intensity, base: intensity.value as number }
   })
   scene.add(...auroras.map((aurora) => aurora.mesh))
 
-  const mountainMap = mountainTexture()
-  mountainMap.repeat.x = 2
-  const mountains = new THREE.Mesh(
-    new THREE.CylinderGeometry(300, 300, 70, 96, 1, true),
-    new THREE.MeshBasicMaterial({
-      map: mountainMap,
-      color: new THREE.Color(0.42, 0.48, 0.58),
-      transparent: true,
-      side: THREE.BackSide,
-      fog: false,
-      depthWrite: false,
-    }),
-  )
-  mountains.position.y = 29
-  mountains.renderOrder = -2
-  scene.add(mountains)
+  scene.add(snowRange(lighting, env.low))
 
   // ---------- 地 ----------
-  const groundGeometry = new THREE.PlaneGeometry(280, 280, 140, 140)
-  groundGeometry.rotateX(-Math.PI / 2)
-  const vertices = groundGeometry.attributes.position
-  for (let i = 0; i < vertices.count; i++) vertices.setY(i, hill(vertices.getX(i), vertices.getZ(i)))
-  groundGeometry.computeVertexNormals()
-  const ground = new THREE.Mesh(
-    groundGeometry,
-    new THREE.MeshStandardMaterial({ color: 0xdde8f4, roughness: 0.9, envMapIntensity: 0.3 }),
-  )
-  scene.add(ground)
-  scene.add(snowGlints(env.low ? 800 : 1600, lighting, pixelRatio))
+  const ground = snowGround()
+  scene.add(ground, footprints(), snowGlints(env.low ? 800 : 1600, lighting, pixelRatio))
 
-  const shadowMaterial = new THREE.MeshBasicMaterial({ map: dot, color: 0x040a14, transparent: true, depthWrite: false })
-  const shadow = (x: number, z: number, sx: number, sz: number, opacity: number) => {
-    const material = shadowMaterial.clone()
-    material.opacity = opacity
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material)
-    mesh.rotation.x = -Math.PI / 2
-    mesh.position.set(x, hill(x, z) + 0.02, z)
-    mesh.scale.set(sx, sz, 1)
+  // 地上的影子：一块块柔和的暗斑，深浅记在顶点颜色里。布置场景时先攒着，最后合成一个网格
+  const shadowMaterial = new THREE.MeshBasicMaterial({ map: dot, vertexColors: true, transparent: true, depthWrite: false })
+  let shadows: THREE.BufferGeometry[] | null = []
+  const castShadows = (geometry: THREE.BufferGeometry) => {
+    const mesh = new THREE.Mesh(geometry, shadowMaterial)
     mesh.renderOrder = 1
     scene.add(mesh)
   }
+  const shade = new THREE.Color(0x040a14)
+  const shadow = (x: number, z: number, sx: number, sz: number, opacity: number) => {
+    const geometry = new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2).translate(x, hill(x, z) + 0.02, z)
+    const tint = new Float32Array(16)
+    for (let i = 0; i < 4; i++) tint.set([shade.r, shade.g, shade.b, opacity], i * 4)
+    geometry.setAttribute('color', new THREE.BufferAttribute(tint, 4))
+    // 之后才掉下来的礼物，影子单独加
+    if (shadows) shadows.push(geometry)
+    else castShadows(geometry)
+  }
 
-  scene.add(forest(pineTexture(), lighting, env.low ? 240 : 420))
+  scene.add(forest(pineTexture(), lighting, env.low ? 300 : 560))
 
   // ---------- 树 ----------
   const sprigs = new Sprigs()
@@ -609,12 +457,12 @@ export default function createChristmas(env: WorldEnv): World {
 
   // 雪地里的一圈纸灯笼
   const bagCount = 14
-  const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 0.2, 0.14), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.95, 0.36, 0.08) }), bagCount)
+  const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.15, 0.23, 0.15), new THREE.MeshBasicMaterial({ map: paperBagTexture(), color: new THREE.Color(1.05, 0.72, 0.5) }), bagCount)
   const pools: THREE.BufferGeometry[] = []
   for (let k = 0; k < bagCount; k++) {
     const p = polar(((k + 0.5) / bagCount) * TAU, 5.9)
     p.y = hill(p.x, p.z)
-    bags.setMatrixAt(k, new THREE.Matrix4().makeRotationY(k * 1.7).setPosition(p.x, p.y + 0.1, p.z))
+    bags.setMatrixAt(k, new THREE.Matrix4().makeRotationY(k * 1.7).setPosition(p.x, p.y + 0.105, p.z))
     pools.push(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2).translate(p.x, p.y + 0.03, p.z))
     steady.push({ p: p.clone().setY(p.y + 0.12), color: 0xc8701e, size: 0.5 })
   }
@@ -653,8 +501,11 @@ export default function createChristmas(env: WorldEnv): World {
   }
 
   settle(makeDeer(), -5.3, -19.8, 0.9, 0.05)
-  scene.add(makeVillage(hill, seeded(61), steady, twinkle))
+  scene.add(makeVillage(hill, seeded(61), dot, glowUniforms, steady, twinkle))
   scene.add(glowPoints(steady, dot, glowUniforms), glowPoints(twinkle, dot, glowUniforms, 0.6))
+
+  castShadows(mergeGeometries(shadows))
+  shadows = null
 
   // 圣诞老人驾着九头驯鹿拉的雪橇绕着林子飞
   const santa = makeSantaTeam(dot, env.low, { angle: Math.atan2(moonAt.x, moonAt.z), elevation: Math.asin(moonAt.y / moonAt.length()) })

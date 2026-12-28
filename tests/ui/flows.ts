@@ -308,3 +308,58 @@ describe('容易出错的交互', { skip, concurrency: true }, () => {
     await me.close()
   })
 })
+
+const CANVAS = "document.querySelector('.scene-canvas:not(.scene-layer)')"
+/** 在页面里跑：趁舞台刚画完一帧，把画布缩小抄一份，返回每个点有多亮。这里没有浏览器的类型，所以写成字符串 */
+const THUMBNAIL = `new Promise((resolve) => requestAnimationFrame(() => {
+  const small = document.createElement('canvas')
+  small.width = 64
+  small.height = 44
+  const g = small.getContext('2d')
+  g.drawImage(${CANVAS}, 0, 0, 64, 44)
+  const { data } = g.getImageData(0, 0, 64, 44)
+  resolve(Array.from({ length: 64 * 44 }, (_, i) => (data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) / 3))
+}))`
+
+/**
+ * 上面的测试都走平面场景，三维的着色器写坏了不会有人知道：three.js 只在控制台里报错，页面照常打开，只是画面是黑的。
+ * 这里把三幕都真的画出来看一眼。没有显卡的机器上用软件渲染，所以窗口开得小
+ */
+describe('三维场景', { skip, concurrency: true }, () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let studio: any
+  before(async () => {
+    studio = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] })
+  })
+  after(() => studio?.close())
+
+  for (const name of ['圣诞', '元旦', '春节']) {
+    test(`${name}画得出来，着色器没有报错`, async () => {
+      const page = await studio.newPage({ viewport: { width: 520, height: 360 } })
+      const problems: string[] = []
+      page.on('console', (message: { type(): string; text(): string }) => {
+        if (message.type() === 'error') problems.push(message.text())
+      })
+      page.on('pageerror', (error: Error) => problems.push(error.message))
+      await page.goto(ordinary.url)
+      await page.locator('.seg-item', { hasText: name }).click()
+      // 换世界时画布先淡出：等选中的那个节日的世界建好、淡入完
+      const theme = { 圣诞: 'christmas', 元旦: 'newyear', 春节: 'spring' }[name]
+      // 不用 waitForFunction：它在页面里反复 eval 一段字符串，会被本站的 CSP 拦下，时灵时不灵
+      const ready = `document.documentElement.dataset.holiday === '${theme}' && ${CANVAS}?.style.opacity === '1'`
+      const deadline = Date.now() + 40_000
+      while (!(await page.evaluate(ready))) {
+        assert.ok(Date.now() < deadline, '等了 40 秒，场景还没画出来')
+        await page.waitForTimeout(100)
+      }
+      await page.waitForTimeout(900)
+      const light: number[] = await page.evaluate(THUMBNAIL)
+      const mean = light.reduce((a, b) => a + b, 0) / light.length
+      const spread = Math.sqrt(light.reduce((sum, value) => sum + (value - mean) ** 2, 0) / light.length)
+      assert.deepEqual(problems, [])
+      assert.ok(mean > 6 && mean < 150, `画面的平均亮度是 ${mean.toFixed(1)}`)
+      assert.ok(spread > 10, `画面几乎是一片平的：明暗的起伏只有 ${spread.toFixed(1)}`)
+      await page.close()
+    })
+  }
+})

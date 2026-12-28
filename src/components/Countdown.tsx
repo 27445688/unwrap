@@ -41,7 +41,7 @@ function Unit({ value, label }: { value: number; label: string }) {
   return (
     <span className="flex flex-col items-center gap-1">
       <Digits value={pad2(value)} />
-      <span className="font-sans text-xs tracking-[0.2em] text-ink-faint" aria-hidden="true">
+      <span className="hero-note font-sans text-xs tracking-[0.2em] text-ink-muted" aria-hidden="true">
         {label}
       </span>
     </span>

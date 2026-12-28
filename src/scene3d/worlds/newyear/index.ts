@@ -6,6 +6,7 @@ import {
   Cues,
   SnowField,
   TAU,
+  UNREFLECTED,
   TONE,
   cloudLayer,
   disposeScene,
@@ -21,6 +22,7 @@ import {
 } from '../../common'
 import { playSound } from '../../../lib/sound'
 import { BurstLights, Fireworks3D, patternSize, type FireworkKind } from '../../fireworks'
+import { inkRange } from '../../range'
 import { burstSound, soundAt } from '../../sfx'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import { softDot } from '../../textures'
@@ -29,6 +31,7 @@ import { buildCity } from './city'
 import { BARGES, buildLake } from './lake'
 import { GROUND, ORBIT, SHORE } from './layout'
 import { buildPlaza } from './plaza'
+import type { Shared } from './shared'
 import { buildTower } from './tower'
 
 // 跨年夜：湖心岛上一座钟楼，四周一圈城市的灯火。镜头绕着钟楼走，烟花从湖上的驳船升起，倒映在水里
@@ -86,7 +89,7 @@ export default function createNewYear(env: WorldEnv): World {
   const twinkle: GlowSpot[] = []
   const beacons: GlowSpot[] = []
   const year = String(env.year)
-  const shared = { low: env.low, year, rng, dot, steady, twinkle, beacons, uniforms }
+  const shared: Shared = { low: env.low, year, rng, dot, steady, twinkle, beacons, uniforms }
 
   // ---------- 天 ----------
   scene.add(new THREE.HemisphereLight(0x33407a, 0x0a0c14, 0.75))
@@ -101,7 +104,7 @@ export default function createNewYear(env: WorldEnv): World {
     ]),
   )
   const stars = starField(env.low ? 700 : 1300, 31, ['#ffffff', '#cdd9ff'])
-  const clouds = cloudLayer(17, new THREE.Color(0.42, 0.34, 0.5), 0.3, env.low)
+  const clouds = cloudLayer(17, new THREE.Color(0.46, 0.37, 0.52), 0.42, env.low)
   scene.add(stars, clouds)
   // 四面的天边都被城市的灯光映亮
   for (let k = 0; k < 6; k++) {
@@ -109,8 +112,20 @@ export default function createNewYear(env: WorldEnv): World {
     haze.position.copy(polar((k / 6) * TAU, 390, 12))
     haze.scale.set(420, 110, 1)
     haze.renderOrder = -6
+    haze.layers.set(UNREFLECTED)
     scene.add(haze)
   }
+  // 城市背后的山，隐隐约约的两层
+  scene.add(
+    inkRange(
+      [
+        { radius: 620, foot: -10, peak: 96, ridge: new THREE.Color(0.014, 0.012, 0.045), mist: new THREE.Color(0.05, 0.03, 0.075) },
+        { radius: 540, foot: -10, peak: 62, ridge: new THREE.Color(0.008, 0.008, 0.03), mist: new THREE.Color(0.055, 0.032, 0.07) },
+      ],
+      23,
+      env.low,
+    ),
+  )
   const beams = Array.from({ length: env.low ? 3 : 5 }, (_, k) => {
     const beam = searchlight()
     beam.position.copy(polar(0.4 + (k / 5) * TAU, SHORE + 34, 24))
@@ -121,10 +136,10 @@ export default function createNewYear(env: WorldEnv): World {
   // ---------- 岛、城、湖 ----------
   const signs: GlowSpot[] = []
   const tower = buildTower(year, steady, beacons)
-  const plaza = buildPlaza(env.low, year, rng, dot, steady, twinkle, signs)
+  const plaza = buildPlaza(shared, signs)
   const city = buildCity(shared)
   const lake = buildLake(shared)
-  scene.add(tower.group, plaza, city.group, lake.group)
+  scene.add(tower.group, plaza.group, city.group, lake.group)
   scene.add(makeWater(1000, 1000, 0x02040b, time, env.low))
   const signLights = glowPoints(signs, dot, uniforms)
   const signGain = gainOf(signLights)
@@ -249,7 +264,9 @@ export default function createNewYear(env: WorldEnv): World {
       lake.lift = -0.5 * hush + 0.3 * lively
 
       tower.update(dt, t)
-      city.update(dt)
+      city.update(dt, hush, lively, flashes)
+      // 人群跟着场面走：平时三三两两举着手机，零点一到都举起手来
+      plaza.cheer.value += (Math.max(glory, ctx.party ? 0.35 : 0) - plaza.cheer.value) * Math.min(1, dt * 2)
       lake.update(dt)
       beams.forEach((beam, k) => {
         // 平时各自慢慢地扫；读秒时都收拢，打向钟楼的上空；零点之后扫得飞快
