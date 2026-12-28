@@ -27,8 +27,9 @@ import { burstSound, soundAt } from '../../sfx'
 import { frameHero, type FrameContext, type Framing, type ViewInfo, type World, type WorldEnv } from '../../stage'
 import { softDot } from '../../textures'
 import { makeWater } from '../../water'
+import { BARGES } from './boats'
 import { buildCity } from './city'
-import { BARGES, buildLake } from './lake'
+import { buildLake } from './lake'
 import { GROUND, ORBIT, SHORE } from './layout'
 import { buildPlaza } from './plaza'
 import type { Shared } from './shared'
@@ -264,7 +265,7 @@ export default function createNewYear(env: WorldEnv): World {
       lake.lift = -0.5 * hush + 0.3 * lively
 
       tower.update(dt, t)
-      city.update(dt, hush, lively, flashes)
+      city.update(dt, hush, lively, ctx.countdown, flashes)
       // 人群跟着场面走：平时三三两两举着手机，零点一到都举起手来
       plaza.cheer.value += (Math.max(glory, ctx.party ? 0.35 : 0) - plaza.cheer.value) * Math.min(1, dt * 2)
       lake.update(dt)
@@ -322,6 +323,11 @@ export default function createNewYear(env: WorldEnv): World {
         emitSceneEvent({ type: 'notice', text: `摩天轮：${city.wheel.next()}` })
         return
       }
+      // 点电视塔：也换一种灯光，从塔脚一路铺到塔尖
+      if (ray.intersectObject(city.tv.hit, false).length) {
+        emitSceneEvent({ type: 'notice', text: `电视塔：${city.tv.next()}` })
+        return
+      }
       const { origin, direction } = ray.ray
       // 点湖面：喷泉蹿高一阵
       if (direction.y < -0.03 && Math.hypot(origin.x - (direction.x * origin.y) / direction.y, origin.z - (direction.z * origin.y) / direction.y) < SHORE) {
@@ -349,6 +355,7 @@ export default function createNewYear(env: WorldEnv): World {
             playSound('cheer')
             lake.surge()
             city.wheel.next()
+            city.tv.flare()
             crown(env.low ? 8 : 16, gold, 0)
             for (const barge of BARGES) {
               fireworks.launch(spot.copy(barge), to.set(barge.x * 0.9, 70 + Math.random() * 18, barge.z * 0.9), 2.3, 'chrysanthemum')
@@ -383,9 +390,10 @@ export default function createNewYear(env: WorldEnv): World {
         if (env.low) list.push([14.5 + i * 1.5, () => launchPattern(camera, 0, 0.6, dots, 0.2, 0xffc857)])
         else list.push([4 + i * 0.3, () => launchPattern(camera, (i - 1.5) * 0.36, 0.62, dots, 0.15, 0xffc857)])
       })
-      // 喷泉一阵一阵地蹿高，摩天轮不停地换花样
+      // 喷泉一阵一阵地蹿高，摩天轮和电视塔轮着换花样
       for (let at = 2.5; at < 40; at += 2.5) list.push([at, () => lake.surge()])
       for (let at = 5; at < 40; at += 5) list.push([at, () => void city.wheel.next()])
+      for (let at = 7.5; at < 40; at += 5) list.push([at, () => void city.tv.next()])
       // 满天零星的烟花，越到后面越密
       for (let at = 2; at < 33; at += (at < 20 ? 0.7 : 0.45) / few) {
         list.push([at + Math.random() * 0.3, () => launch(skyPoint(camera, Math.random() * 1.9 - 0.95, 0.1 + Math.random() * 0.85, 170 + Math.random() * 110), 1.5 + Math.random() * 0.9)])

@@ -10,7 +10,7 @@ const CELL_H = 2.6
 /** 岸上的地面比水面高多少 */
 export const QUAY = GROUND + 0.2
 /** 照亮墙面的烟花最多有几朵 */
-const FLASHES = 3
+export const FLASHES = 3
 
 /** 墙的样式 */
 export const WALL = {
@@ -26,8 +26,13 @@ export const WALL = {
   blank: 4,
   /** 屋顶：落了薄薄一层雪 */
   roof: 5,
+  /** 尖顶、金字塔、穹顶：一道道棱和瓦缝，被脚下的灯打亮 */
+  crown: 6,
 } as const
 export type Wall = (typeof WALL)[keyof typeof WALL]
+
+/** 尖顶是什么料子、打什么颜色的灯 */
+export const METAL = { gold: 0, teal: 1, rose: 2 } as const
 
 /** 外墙灯光秀的花样。0 是没有 */
 export const SHOW = { none: 0, rise: 1, wave: 2, sparkle: 3 } as const
@@ -103,6 +108,38 @@ export class Blocks {
       return new THREE.Vector3(at.x + Math.sin(a) * r, 0, at.z + Math.cos(a) * r)
     })
     this.shell(ring, y0, ring.map(() => y1), wall, show)
+  }
+
+  /**
+   * 往上收的顶：sides 条边，脚下的半径 r0（到角上），顶上的半径 r1。turn 是第一个角的方位。
+   * 每一面有 seams 道竖棱。面要切成小格：直接用一整块梯形，棱会歪
+   */
+  crown(at: THREE.Vector3, sides: number, turn: number, [r0, r1]: readonly [number, number], [y0, y1]: readonly [number, number], metal: number, seams: number, rows = 5) {
+    const seed = this.rng()
+    const corner = (k: number) => new THREE.Vector3(Math.sin(turn + (k / sides) * Math.PI * 2), 0, Math.cos(turn + (k / sides) * Math.PI * 2))
+    const p = new THREE.Vector3()
+    for (let k = 0; k < sides; k++) {
+      const a = corner(k)
+      const b = corner(k + 1)
+      const middle = a.clone().add(b).multiplyScalar(0.5)
+      const slope = middle.clone().multiplyScalar(r1 - r0).setY(y1 - y0)
+      const normal = b.clone().sub(a).cross(slope).normalize()
+      const base = this.position.length / 3
+      for (let row = 0; row <= rows; row++) {
+        const v = row / rows
+        for (let col = 0; col <= seams; col++) {
+          p.copy(a).lerp(b, col / seams).multiplyScalar(r0 + (r1 - r0) * v)
+          this.position.push(at.x + p.x, y0 + (y1 - y0) * v, at.z + p.z)
+          this.normal.push(normal.x, normal.y, normal.z)
+          this.cell.push(col, (y1 - y0) * v)
+          this.look.push(WALL.crown, seed, metal, seams)
+          if (row < rows && col < seams) {
+            const i = base + row * (seams + 1) + col
+            this.index.push(i, i + 1, i + seams + 1, i + seams + 1, i + 1, i + seams + 2)
+          }
+        }
+      }
+    }
   }
 
   private shell(ring: THREE.Vector3[], y0: number, tops: number[], wall: Wall, show: number) {
@@ -209,8 +246,28 @@ function facadeMaterial(uniforms: FacadeUniforms): THREE.ShaderMaterial {
         float dist = distance(cameraPosition, vWorld);
         vec3 wall;
         vec3 light = vec3(0.0);
+        // 光从湖面那边偏左照过来：楼的几个面有明有暗，才看得出是立着的一栋
+        vec2 inward = -normalize(vWorld.xz);
+        vec3 sun = vec3(inward.x * 0.7 - inward.y * 0.62, 0.34, inward.y * 0.7 + inward.x * 0.62);
+        float side = dot(vFace, sun) * 0.5 + 0.5;
+        side = 0.32 + 1.05 * side * side;
 
-        if (style == ${WALL.roof}) {
+        if (style == ${WALL.crown}) {
+          vec2 px = fwidth(vCell) * 0.75 + 0.0001;
+          float rise = vCell.y;
+          float seam = abs(fract(vCell.x + 0.5) - 0.5);
+          float rib = 1.0 - smoothstep(0.09, 0.09 + px.x * 1.5, seam);
+          float course = 1.0 - smoothstep(0.06, 0.06 + px.y * 1.5, abs(fract(rise / 1.15) - 0.5) * 1.15);
+          // 面与面相接的脊上嵌着灯条
+          float hip = 1.0 - smoothstep(0.07, 0.07 + px.x * 1.5, min(vCell.x, vLook.w - vCell.x));
+          int metal = int(vLook.z + 0.5);
+          wall = metal == ${METAL.gold} ? vec3(0.86, 0.5, 0.17) : metal == ${METAL.teal} ? vec3(0.15, 0.5, 0.56) : vec3(0.44, 0.26, 0.56);
+          vec3 lamp = metal == ${METAL.gold} ? vec3(1.0, 0.7, 0.36) : metal == ${METAL.teal} ? vec3(0.55, 0.95, 1.0) : vec3(1.0, 0.5, 0.88);
+          wall *= (1.0 - 0.5 * course) * (0.85 + 0.35 * rib) * (0.86 + 0.28 * hash(floor(vec2(vCell.x, rise / 1.15 + 0.5)) + seed * 37.0));
+          light = wall * lamp * (0.13 + 1.05 * exp(-rise * 0.21)) * side;
+          light += lamp * hip * (0.35 + 0.55 * exp(-rise * 0.1));
+          light *= uCity;
+        } else if (style == ${WALL.roof}) {
           // 屋顶：薄薄一层雪，映着天光；边上一圈女儿墙，颜色深一点
           float patchy = hash(floor(vCell * 0.45) + seed * 31.0);
           wall = mix(vec3(0.2, 0.22, 0.3), vec3(0.3, 0.33, 0.43), patchy);
@@ -266,7 +323,7 @@ function facadeMaterial(uniforms: FacadeUniforms): THREE.ShaderMaterial {
             float pillar = smoothstep(0.36 - px.x, 0.36 + px.x, abs(f.x - 0.5));
             float cornice = 1.0 - smoothstep(0.18, 0.32, rise) + smoothstep(vLook.w - 0.5, vLook.w - 0.3, vCell.y);
             vec3 stone = vec3(1.0, 0.6, 0.24) * flood * (0.5 + 0.55 * pillar + 0.6 * min(cornice, 1.0));
-            light += stone * (1.0 - w) * 0.72;
+            light += stone * side * (1.0 - w) * 0.72;
             light += warm * w * step(r, 0.42) * (0.4 + 0.9 * r3);
           }
 
@@ -308,7 +365,8 @@ function facadeMaterial(uniforms: FacadeUniforms): THREE.ShaderMaterial {
         }
 
         // 天光，和街灯在墙脚映出来的一片暖
-        vec3 col = wall * vec3(0.036, 0.04, 0.085) + light;
+        if (style != ${WALL.roof}) wall *= side;
+        vec3 col = wall * vec3(0.045, 0.05, 0.105) + light;
         if (style != ${WALL.roof}) col += wall * vec3(1.0, 0.55, 0.24) * exp(-max(high, 0.0) * 0.26) * 0.5 * uCity;
         // 天上炸开的烟花把墙面映亮一下
         for (int i = 0; i < ${FLASHES}; i++) {

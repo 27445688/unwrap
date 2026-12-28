@@ -1,54 +1,17 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { TAU, glowSprite, graded, polar } from '../../common'
+import { TAU, glowSprite, polar } from '../../common'
 import type { BurstLights } from '../../fireworks'
 import { buildBridge } from './bridge'
-import { Blocks, QUAY, SHOW, WALL, facadeUniforms, type Wall } from './facade'
+import { Blocks, METAL, QUAY, SHOW, WALL, facadeUniforms, type Wall } from './facade'
 import { FAR, RIVER, SHORE, WHEEL_AT, apart } from './layout'
+import { buildScreen } from './screen'
 import type { Shared } from './shared'
 import { buildStreet } from './street'
+import { buildTvTower } from './tvtower'
 import { buildWheel } from './wheel'
 
 // 环湖的城市：四圈高低错落的楼、几座地标、霓虹招牌、摩天轮，和河口的悬索桥
-
-/** 临湖大楼上的大屏幕：平时是年份和“新年快乐”，读秒时显示数字 */
-function makeScreen(year: string) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 512
-  canvas.height = 256
-  const g = canvas.getContext('2d')!
-  const font = (size: number) => `900 ${size}px 'Arial Black', 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif`
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.anisotropy = 4
-  let showing: string | null | undefined
-  /** digit 给了就显示这个数字，不给就是平时的画面 */
-  const show = (digit: string | null) => {
-    if (digit === showing) return
-    showing = digit
-    const sky = g.createLinearGradient(0, 0, 512, 256)
-    sky.addColorStop(0, digit ? '#1a0a3a' : '#ff2f8e')
-    sky.addColorStop(0.5, digit ? '#3a1466' : '#7a3cff')
-    sky.addColorStop(1, digit ? '#0a1a4a' : '#1f7bff')
-    g.fillStyle = sky
-    g.fillRect(0, 0, 512, 256)
-    g.fillStyle = '#fff'
-    g.textAlign = 'center'
-    g.textBaseline = 'middle'
-    if (digit) {
-      g.font = font(230)
-      g.fillText(digit, 256, 138)
-    } else {
-      g.font = font(128)
-      g.fillText(year, 256, 100)
-      g.font = font(44)
-      g.fillText('新年快乐', 256, 200)
-    }
-    texture.needsUpdate = true
-  }
-  show(null)
-  return { texture, show }
-}
 
 /**
  * 楼顶的霓虹招牌：一张图上一行一块，字是空心的灯管，外面一圈光晕。
@@ -97,8 +60,8 @@ function neonSigns(year: string): { map: THREE.CanvasTexture; signs: { row: numb
 export function buildCity(shared: Shared) {
   const { low, year, rng, dot, steady, twinkle, beacons } = shared
   const group = new THREE.Group()
-  const display = makeScreen(year)
   const uniforms = facadeUniforms(shared.uniforms.uTime)
+  const screen = buildScreen(year, shared.uniforms.uTime)
   const blocks = new Blocks(rng)
   const along = (angle: number, offset: number) => new THREE.Vector3(Math.cos(angle), 0, -Math.sin(angle)).multiplyScalar(offset)
 
@@ -212,10 +175,17 @@ export function buildCity(shared: Shared) {
   }
 
   // ---------- 地标 ----------
-  const glowing = (color: THREE.Color) => new THREE.MeshBasicMaterial({ color })
-  /** 屋顶上发亮的尖顶、金字塔：从下往上打亮 */
-  const lit: THREE.BufferGeometry[] = []
-  const GOLD: [number, number, number] = [1.35, 0.82, 0.3]
+  /** 方楼的四个角：从楼心往外，沿着正面、进深各走半边 */
+  const corners = (at: THREE.Vector3, angle: number, w: number) =>
+    [
+      [-1, -1],
+      [-1, 1],
+      [1, 1],
+      [1, -1],
+    ].map(([u, v]) => at.clone().add(along(angle, (u * w) / 2)).addScaledVector(polar(angle, 1), (v * w) / 2))
+  /** 方楼上的方锥顶：w 是底边多宽，top 是顶上还剩多宽 */
+  const pyramid = (at: THREE.Vector3, angle: number, w: number, top: number, y0: number, y1: number, metal: number, seams: number, rows?: number) =>
+    blocks.crown(at, 4, angle + Math.PI / 4, [w * Math.SQRT1_2, top * Math.SQRT1_2], [QUAY + y0, QUAY + y1], metal, seams, rows)
 
   // 层层收进去的尖顶大厦，石头的墙面一段段打亮
   {
@@ -229,20 +199,22 @@ export function buildCity(shared: Shared) {
     ]
     for (const [w, y0, y1] of tiers) {
       blocks.box(at, angle, w, w, y0 ? y0 + QUAY : 0, y1 + QUAY, { wall: WALL.stone })
-      for (const [u, v] of [
-        [-1, -1],
-        [-1, 1],
-        [1, 1],
-        [1, -1],
-      ]) {
-        steady.push({ p: at.clone().add(along(angle, (u * w) / 2)).addScaledVector(polar(angle, 1), (v * w) / 2).setY(y1 + QUAY + 0.6), color: 0xffc860, size: 1.8 })
+      // 每一层的四个角上立着小尖塔，塔尖一盏灯
+      for (const p of corners(at, angle, w - 1.3)) {
+        blocks.box(p, angle, 1.3, 1.3, y1 + QUAY, y1 + QUAY + 1.3, { wall: WALL.blank })
+        pyramid(p, angle, 1.5, 0.1, y1 + 1.3, y1 + 4, METAL.gold, 1, 2)
+        steady.push({ p: p.clone().setY(y1 + QUAY + 4.2), color: 0xffc860, size: 1.5 })
       }
     }
-    lit.push(graded(new THREE.ConeGeometry(2.6, 16, 8, 6).translate(at.x, QUAY + 88.6, at.z), GOLD, [0.5, 0.28, 0.1], QUAY + 80, QUAY + 97))
-    const halo = glowSprite(dot, 0xffc860, 0.16, 38)
+    // 塔顶：一间八角的灯室，托着一根带棱的长尖
+    blocks.crown(at, 8, angle, [3.6, 3], [QUAY + 80.6, QUAY + 81.6], METAL.gold, 1, 2)
+    blocks.prism(at, 2.6, 8, QUAY + 81.6, QUAY + 85.2, { wall: WALL.stone })
+    blocks.crown(at, 8, angle, [3.3, 2], [QUAY + 85.2, QUAY + 87.4], METAL.gold, 1, 2)
+    blocks.crown(at, 8, angle, [1.7, 0.12], [QUAY + 87.4, QUAY + 97.2], METAL.gold, 1, 8)
+    const halo = glowSprite(dot, 0xffc860, 0.13, 38)
     halo.position.copy(at).setY(QUAY + 84)
     group.add(halo)
-    beacons.push({ p: at.clone().setY(QUAY + 97.4), color: 0xff3a3a, size: 3 })
+    beacons.push({ p: at.clone().setY(QUAY + 97.6), color: 0xff3a3a, size: 3 })
   }
 
   // 双子塔，中间一道连廊，彩带从一座流到另一座
@@ -253,8 +225,16 @@ export function buildCity(shared: Shared) {
       const at = center.clone().add(along(angle, side * 10))
       blocks.box(at, angle, 13, 13, 0, QUAY + 58, { wall: WALL.glass, show: SHOW.wave })
       blocks.box(at, angle, 9, 9, QUAY + 58, QUAY + 65, { wall: WALL.glass, show: SHOW.wave })
-      lit.push(graded(new THREE.ConeGeometry(6.4, 9, 4, 4).rotateY(Math.PI / 4 + angle).translate(at.x, QUAY + 69.5, at.z), [0.3, 0.85, 1.1], [0.06, 0.16, 0.3], QUAY + 65, QUAY + 74))
-      beacons.push({ p: at.clone().setY(QUAY + 74.6), color: 0xff3a3a, size: 3 })
+      for (const p of corners(at, angle, 11.6)) {
+        pyramid(p, angle, 1.4, 0.1, 58, 62, METAL.teal, 1, 3)
+        steady.push({ p: p.clone().setY(QUAY + 62.2), color: 0x9fe8ff, size: 1.2 })
+      }
+      // 玻璃的锥顶分两截，中间收一道腰
+      pyramid(at, angle, 9.8, 9, 65, 65.8, METAL.teal, 6, 1)
+      pyramid(at, angle, 8.6, 3.4, 65.8, 71.6, METAL.teal, 6, 5)
+      pyramid(at, angle, 4, 0.2, 71.6, 76.4, METAL.teal, 2, 4)
+      masts.push(at.clone().setY(QUAY + 76.2), at.clone().setY(QUAY + 80))
+      beacons.push({ p: at.clone().setY(QUAY + 80.3), color: 0xff3a3a, size: 3 })
     }
     blocks.box(center, angle, 8, 4, QUAY + 36, QUAY + 39.5, { wall: WALL.office })
   }
@@ -265,60 +245,52 @@ export function buildCity(shared: Shared) {
     const at = polar(angle, rings[1][0] + 4)
     blocks.box(at, angle, 16, 16, 0, QUAY + 52, { wall: WALL.home })
     blocks.box(at, angle, 14, 14, QUAY + 52, QUAY + 57.2, { wall: WALL.stone })
-    lit.push(graded(new THREE.ConeGeometry(10, 13, 4, 8).rotateY(Math.PI / 4 + angle).translate(at.x, QUAY + 63.7, at.z), GOLD, [0.32, 0.17, 0.06], QUAY + 57, QUAY + 70))
-    const halo = glowSprite(dot, 0xffb040, 0.16, 42)
-    halo.position.copy(at).setY(QUAY + 60)
+    pyramid(at, angle, 15.4, 14.2, 57.2, 58, METAL.gold, 9, 1)
+    pyramid(at, angle, 14, 2.6, 58, 68.4, METAL.gold, 8, 9)
+    // 坡上开着老虎窗：每面三个
+    for (let face = 0; face < 4; face++) {
+      const out = angle + (face / 4) * TAU
+      for (const x of [-3.4, 0, 3.4]) {
+        const p = at.clone().addScaledVector(polar(out, 1), 5.5).add(along(out, x))
+        blocks.box(p, out, 1.4, 1.8, QUAY + 58.6, QUAY + 60.8, { wall: WALL.stone })
+        pyramid(p, out, 1.9, 0.2, 60.8, 62, METAL.gold, 1, 1)
+      }
+    }
+    // 尖上一间亮着灯的小亭子
+    blocks.prism(at, 1.25, 8, QUAY + 68.4, QUAY + 71, { wall: WALL.stone })
+    blocks.crown(at, 8, angle, [1.9, 0.1], [QUAY + 71, QUAY + 74.6], METAL.gold, 1, 3)
+    steady.push({ p: at.clone().setY(QUAY + 69.8), color: 0xffd9a0, size: 3 })
+    const halo = glowSprite(dot, 0xffb040, 0.13, 42)
+    halo.position.copy(at).setY(QUAY + 62)
     group.add(halo)
+    beacons.push({ p: at.clone().setY(QUAY + 75), color: 0xff3a3a, size: 2.6 })
   }
 
-  // 圆柱形的玻璃塔，一圈圈灯往上盘
+  // 圆柱形的玻璃塔，一圈圈灯往上盘，顶上扣着一个带棱的穹顶
   {
     const angle = FAR + 2.7
     const at = polar(angle, rings[1][0] + 4)
     blocks.prism(at, 8.5, 28, 0, QUAY + 72, { wall: WALL.glass, show: SHOW.sparkle })
-    const lid = new THREE.Mesh(new THREE.SphereGeometry(8.5, 24, 8, 0, TAU, 0, Math.PI / 2).scale(1, 0.45, 1), new THREE.MeshLambertMaterial({ color: 0x2a3050, emissive: 0x100a20 }))
-    lid.position.copy(at).setY(QUAY + 72)
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(8.7, 0.45, 8, 40).rotateX(Math.PI / 2), glowing(new THREE.Color(2, 0.5, 1.5)))
-    ring.position.copy(at).setY(QUAY + 72)
-    group.add(lid, ring)
+    const dome: [r: number, y: number][] = [
+      [8.6, 72],
+      [8, 73.8],
+      [6.4, 75.6],
+      [4, 77],
+      [1.4, 77.8],
+    ]
+    for (let i = 1; i < dome.length; i++) blocks.crown(at, 28, angle, [dome[i - 1][0], dome[i][0]], [QUAY + dome[i - 1][1], QUAY + dome[i][1]], METAL.rose, 1, 1)
+    blocks.prism(at, 1.3, 8, QUAY + 77.8, QUAY + 80, { wall: WALL.stone })
+    blocks.crown(at, 8, angle, [1.7, 0.1], [QUAY + 80, QUAY + 83], METAL.rose, 1, 2)
+    for (const y of [71.6, 68.4]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(8.75, 0.3, 8, 48).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 0.36, 1.1) }))
+      ring.position.copy(at).setY(QUAY + y)
+      group.add(ring)
+    }
     for (let i = 0; i < 96; i++) {
       const u = i / 96
-      twinkle.push({ p: at.clone().add(polar(u * TAU * 4, 8.8, QUAY + 3 + u * 67)), color: u < 0.5 ? 0x4fe0ff : 0xff5ac8, size: 1.6 })
+      twinkle.push({ p: at.clone().add(polar(u * TAU * 4, 8.8, QUAY + 3 + u * 64)), color: u < 0.5 ? 0x4fe0ff : 0xff5ac8, size: 1.6 })
     }
-    beacons.push({ p: at.clone().setY(QUAY + 78), color: 0xff3a3a, size: 3 })
-  }
-
-  // 电视塔：三条腿，两个球，从下往上打亮
-  {
-    const angle = FAR + 1.32
-    const at = polar(angle, SHORE + 34)
-    const parts: THREE.BufferGeometry[] = [
-      new THREE.CylinderGeometry(1.1, 2.2, 84, 12, 10).translate(0, 42, 0),
-      new THREE.CylinderGeometry(0.12, 0.7, 24, 8, 2).translate(0, 96, 0),
-    ]
-    for (let k = 0; k < 3; k++) {
-      const foot = polar((k / 3) * TAU + angle, 11)
-      parts.push(new THREE.CylinderGeometry(0.8, 1.1, 28.6, 8, 4).rotateZ(Math.atan2(11, 26)).rotateY((k / 3) * TAU + angle - Math.PI / 2).translate(foot.x / 2, 13, foot.z / 2))
-    }
-    lit.push(graded(mergeGeometries(parts).translate(at.x, QUAY, at.z), [0.5, 0.26, 0.6], [0.16, 0.12, 0.34], QUAY, QUAY + 84))
-    const balls: [y: number, r: number][] = [
-      [27, 7.5],
-      [62, 5.5],
-      [80, 2.4],
-    ]
-    for (const [y, r] of balls) {
-      lit.push(graded(new THREE.SphereGeometry(r, 24, 16).translate(at.x, QUAY + y, at.z), [0.62, 0.16, 0.56], [0.12, 0.05, 0.24], QUAY + y - r, QUAY + y + r))
-      // 球上三圈灯：赤道一圈，上下各一圈小的
-      for (const [lift, shrink] of [
-        [0, 1],
-        [0.6, 0.8],
-        [-0.6, 0.8],
-      ]) {
-        const count = Math.round(r * 3.2 * shrink)
-        for (let k = 0; k < count; k++) twinkle.push({ p: at.clone().add(polar((k / count) * TAU, (r + 0.2) * shrink, QUAY + y + lift * r)), color: 0xff7ae0, size: 1.5 })
-      }
-    }
-    beacons.push({ p: at.clone().setY(QUAY + 108.5), color: 0xff3a3a, size: 3.6 })
+    beacons.push({ p: at.clone().setY(QUAY + 83.4), color: 0xff3a3a, size: 3 })
   }
 
   // 临湖的一栋楼，正面一整块大屏幕
@@ -327,14 +299,12 @@ export function buildCity(shared: Shared) {
     const at = polar(angle, rings[0][0] + 6)
     blocks.box(at, angle, 40, 16, 0, QUAY + 33.8, { wall: WALL.office })
     clutter(at, angle, 40, 16, QUAY + 33.8, 4)
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(34, 17), new THREE.MeshBasicMaterial({ map: display.texture, color: new THREE.Color(1.05, 1.05, 1.05) }))
-    screen.position.copy(at).addScaledVector(polar(angle, 1), -8.4).setY(QUAY + 21)
-    screen.rotation.y = angle + Math.PI
-    group.add(screen)
+    screen.group.position.copy(at).addScaledVector(polar(angle, 1), -8.9).setY(QUAY + 21)
+    screen.group.rotation.y = angle + Math.PI
+    group.add(screen.group)
   }
 
   group.add(blocks.build(uniforms))
-  group.add(new THREE.Mesh(mergeGeometries(lit), new THREE.MeshBasicMaterial({ vertexColors: true })))
   group.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(masts), new THREE.LineBasicMaterial({ color: 0x4a4e66 })))
 
   // ---------- 楼顶的灯带和霓虹招牌 ----------
@@ -381,17 +351,20 @@ export function buildCity(shared: Shared) {
   const street = buildStreet(shared)
   const wheel = buildWheel(shared)
   const bridge = buildBridge(shared)
-  group.add(street.group, wheel.group, bridge.group)
+  const tv = buildTvTower(shared, uniforms)
+  group.add(street.group, wheel.group, bridge.group, tv.group)
 
   return {
     group,
     wheel,
+    tv,
     /** 悬索桥桥面的两端 */
     bridgeSpan: bridge.span,
     /** 大屏幕上显示什么：一个数字，或者 null（平时的画面） */
-    showOnScreen: display.show,
-    /** 每帧调用。hush 是读秒时屏住呼吸有多深，lively 是有多热闹；flashes 是天上正亮着的烟花 */
-    update(dt: number, hush: number, lively: number, flashes: BurstLights) {
+    showOnScreen: screen.show,
+    /** 每帧调用。hush 是读秒时屏住呼吸有多深，lively 是有多热闹；countdown 是读秒读到几，flashes 是天上正亮着的烟花 */
+    update(dt: number, hush: number, lively: number, countdown: number | null, flashes: BurstLights) {
+      screen.count.value = countdown ?? 0
       uniforms.uShow.value = 0.42 * (1 - hush) + lively * 0.9
       uniforms.uCity.value = 1 - 0.35 * hush
       uniforms.uFlashAt.value.forEach((at, i) => {
@@ -403,6 +376,7 @@ export function buildCity(shared: Shared) {
       street.update(dt)
       wheel.update(dt)
       bridge.update(dt)
+      tv.update(dt, hush, lively, countdown)
     },
   }
 }

@@ -12,7 +12,7 @@ import { HolidaySwitcher } from './HolidaySwitcher'
 
 const HINTS: Record<Theme, string> = {
   christmas: '拖动绕树一圈，点点圣诞老人、小火车、邮筒和礼物',
-  newyear: '拖动绕钟楼一圈，点夜空放烟花，点钟楼和摩天轮',
+  newyear: '拖动绕钟楼一圈，点点夜空、钟楼、摩天轮和电视塔',
   spring: '拖动绕塔一圈，点夜空、水面、鞭炮和龙灯试试',
 }
 
