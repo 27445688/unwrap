@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { Reflector } from 'three/addons/objects/Reflector.js'
 import { TONE } from './common'
+import { MirrorPace } from './mirror'
 import { rippleTexture } from './noise'
 
 /**
@@ -85,13 +86,10 @@ export function makeWater(
   const uniforms = (water.material as THREE.ShaderMaterial).uniforms
   uniforms.uTime = time
   uniforms.uRipple.value = rippleTexture(low ? 128 : 256)
-  // 画倒影等于把整个场景再画一遍。水面一直在晃，倒影隔一帧更新一次，看不出来，省下一半。
-  // 跳过的那一帧，贴图和它对应的坐标换算都还是上一帧的，两边对得上，倒影不会错位
   const reflect = water.onBeforeRender
-  let odd = false
+  const pace = new MirrorPace()
   water.onBeforeRender = (...args) => {
-    odd = !odd
-    if (odd) reflect.apply(water, args)
+    if (pace.due(args[2])) reflect.apply(water, args)
   }
   water.rotation.x = -Math.PI / 2
   return water
